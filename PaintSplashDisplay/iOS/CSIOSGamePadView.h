@@ -1,0 +1,36 @@
+#pragma once
+#import <UIKit/UIKit.h>
+NS_ASSUME_NONNULL_BEGIN
+#ifdef __cplusplus
+namespace csios { struct TitleVideoConfiguration; }
+extern "C" {
+#endif
+#include "CSRenderScale.h"
+#ifdef __cplusplus
+}
+#endif
+@interface CSIOSGamePadView : UIView
+@property(nonatomic,copy,nullable) void (^onDirectStylusActive)(void);
+@property(nonatomic,copy,nullable) void (^onGamePadReadyChanged)(BOOL ready);
+@property(nonatomic,readonly,getter=isGamePadReady) BOOL gamePadReady;
+// Call once on main after layout/window attachment, before worker boots title.
+// No Start button/menu is created.
+- (BOOL)prepareForNativeBoot:(NSError * _Nullable * _Nullable)error;
+// Invoke on main after renderer boot, before entering the native guest loop.
+- (void)rendererDidStart;
+// The host also manages guest lifecycle itself. These only manage its surface.
+- (void)setSurfaceActive:(BOOL)active;
+- (void)cancelStylus;
+// Call on main once renderer work is quiescent but Vulkan device is valid.
+// Completion occurs after upstream removes its swapchain on bridge queue.
+- (void)detachSurfaceAfterQuiescence:(void (^ _Nullable)(void))completion;
+- (BOOL)mapLocalPoint:(CGPoint)p toGamePadNormalizedX:(float *)x y:(float *)y;
+- (BOOL)mapNormalizedGamePadX:(float)x y:(float)y toLocalPoint:(CGPoint *)p;
+#ifdef __cplusplus
+// Called solely by the actual/title-gated settings target, never a host menu.
+- (void)queueVerifiedTitleVideoConfiguration:(const csios::TitleVideoConfiguration&)config;
+// Measured renderer telemetry; no inference of real GPU headroom from callbacks.
+- (void)observeRenderScale:(const CSScaleObservation&)observation elapsed:(double)seconds;
+#endif
+@end
+NS_ASSUME_NONNULL_END

@@ -1,0 +1,24 @@
+--- a/runtime/src/vk/native_window.h
++++ b/runtime/src/vk/native_window.h
+@@ -4,6 +4,9 @@
+ #include <vector>
+ 
+ #include "vk.h"
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
+ 
+ #ifdef __ANDROID__
+ #include <android/native_window.h>
+@@ -39,7 +42,11 @@
+     return {(uint32_t)ANativeWindow_getWidth(window), (uint32_t)ANativeWindow_getHeight(window)};
+ }
+ #else
++#if defined(__APPLE__) && TARGET_OS_IOS
++constexpr bool kHiddenBlocks = true, kCanTear = false;
++#else
+ constexpr bool kHiddenBlocks = true, kCanTear = true;
++#endif
+ bool mailbox_never_tears();
+ bool covered(ANativeWindow* window);
+ int64_t slept();

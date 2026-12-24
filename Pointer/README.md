@@ -1,0 +1,19 @@
+# Always-on direct touchscreen + optional mapped hardware cursor
+Independent C99 ownership reducer. It does not depend on keyboard/controller connection status, overlay visibility, frame rate or game tick rate. It is not a standalone app or game.
+
+The Wii U GamePad exposes one stylus contact. Direct touch must have priority at all times, including while a physical keyboard or gamepad is connected. Preserve actual down/move/up samples through guest input polls for swipes, card selecting and drag gestures. Keyboard/controller can move an optional normalized onscreen cursor independent of the actual finger, and explicitly press or hold its primary contact. Holding primary while moving is a drag. Cursor movement alone never generates a touch.
+
+Integration under the input bridge mutex:
+1. Initialize once with the actual logical GamePad aspect. On resize/content aspect change update the mapping/aspect. The backend must map the real screen point against the viewport actually displaying the GamePad: exclude letterbox bars, use top-left normalized coordinates, and cancel real input if the viewport is invalid or changes. Internal render resolution does not change the mapping.
+2. Send captured direct contact's valid down/move through cs_pa_direct(...,true,x,y), regular lift through cs_pa_direct(...,false,0,0), and lost/cancelled/geometry-stale contact through cs_pa_cancel_direct(). Never use cursor coordinates for actual finger input. Cancellation differs from a normal short tap: discard a pending sample if cancelled.
+3. Remappable keys or physical controller supply cursor movement/primary hold with cs_pa_virtual. dt is elapsed time for the velocity being applied; on an abrupt key/controller state transition send dt=0 (or apply prior velocity for elapsed time, then dt=0 for new state), and use separate elapsed-time heartbeats afterward. Clamp to screen, don't drive guest simulation from the motion timer. If cursor is shown, draw a non-interactive crosshair/indicator over the fixed viewport so UIKit hit-testing still reaches the game.
+4. Poll once via cs_pa_read inside the actual title input bridge; it yields one resolved guest touch. Direct touch preempts virtual state, inserts an up sample before handing ownership across different contacts, and never reactivates a stale virtual hold when the direct finger leaves. A new virtual primary press after release is required. Quick taps are latched; several entirely between polls can collapse to one sample in a polling API.
+5. When keyboard or physical controller is attached, hide virtual button subviews and disable touch interception in their playing-state overlay while keeping direct view and hardware key input processing active. Do not disable the input bridge or the recognizer merely because overlay buttons hide. Preserve independent input sources. On disconnect clear only that source; use cs_pa_cancel_virtual if no virtual owning source remains, not cs_pa_cancel_direct. On host pause or settings use cs_pa_clear and clear input source holds. User's eventual settings for key mapping/controls/FPS/resolution belong in the actual game's own settings UI.
+6. In the final build test real title off-TV state, card selection, dragging, painting and swipe interactions using touch only, keyboard + touch, and a physical gamepad + touch, including live attach/detach and a virtual click/drag interrupted by a real finger. No physical connection may gate direct touchscreen activity.
+
+Portable tests:
+```
+cc -std=c99 -Wall -Wextra -Werror -pedantic -O2 CSPointerArbiter.c test_pointer.c -lm -o /tmp/cs-pointer-test
+/tmp/cs-pointer-test
+```
+Tests passed on Linux, including held virtual -> direct takeover with guest up, direct-to-virtual re-arm, short taps, cancelling stale taps, two real contacts separated by a release, cursor motion/cap and invalid elapsed time. Native platform device callbacks and gameplay are not tested.

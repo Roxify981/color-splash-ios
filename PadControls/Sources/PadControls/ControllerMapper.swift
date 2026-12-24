@@ -1,0 +1,247 @@
+import UIKit
+import GameController
+
+public struct InputPrompt: Equatable {
+    public var text:String
+    public var symbolName:String?
+    public var titleMark:String
+    public init(text:String,symbolName:String? = nil,titleMark:String? = nil) {
+        self.text=text; self.symbolName=symbolName; self.titleMark=titleMark ?? text
+    }
+    public var image:UIImage? {symbolName.flatMap {UIImage(systemName:$0)}}
+}
+public enum PromptInput:Equatable {case touch,keyboard,controller}
+public struct PadAxes:Equatable {
+    public var lx:Float=0,ly:Float=0,rx:Float=0,ry:Float=0
+    public init(){}
+    fileprivate mutating func normalize() {
+        let left=sqrt(lx*lx+ly*ly),right=sqrt(rx*rx+ry*ry)
+        if left>1 {lx/=left;ly/=left}
+        if right>1 {rx/=right;ry/=right}
+    }
+}
+public struct ControllerDeviceSummary: Equatable {
+    public let sessionID:UUID
+    public let name:String
+    public let model:String
+}
+
+/// Uses the live Game Controller profile, not a fixed list of accepted buttons.
+/// Digital guest actions can be assigned to any exposed button, pad direction or axis direction.
+final class ControllerMapper:NSObject {
+    private struct Binding:Codable,Equatable {var action:Int;var token:String}
+    private struct Source {
+        var token:String
+        var prompt:InputPrompt
+        var value:()->Float
+    }
+    private final class Device {
+        let sessionID=UUID()
+        let controller:GCController
+        let type:String
+        let sources:[Source]
+        var active=Set<String>()
+        var blocked=Set<String>()
+        var mask:UInt32=0
+        var axes=PadAxes()
+        init(_ c:GCController,type:String,sources:[Source]) {
+            controller=c;self.type=type;self.sources=sources
+        }
+    }
+    private var devices=[ObjectIdentifier:Device]()
+    private var order=[ObjectIdentifier]()
+    private var map=[String:[Binding]]()
+    private var activeDevice:ObjectIdentifier?
+    private var capture:(action:PadAction,append:Bool,authorize:()->Bool,done:(InputPrompt)->Void)?
+    var onMask:((UInt32)->Void)?
+    var onAxes:((PadAxes)->Void)?
+    var onDisconnect:(()->Void)?
+    var onActivity:(()->Void)?
+    var onDevices:(()->Void)?
+    var enabled=true
+    private let store="PadControllerBindings.v1"
+    override init() {
+        if let d=UserDefaults.standard.data(forKey:store),let b=try? JSONDecoder().decode([String:[Binding]].self,from:d){map=b}
+        super.init()
+        let nc=NotificationCenter.default
+        nc.addObserver(self,selector:#selector(joined(_:)),name:.GCControllerDidConnect,object:nil)
+        nc.addObserver(self,selector:#selector(left(_:)),name:.GCControllerDidDisconnect,object:nil)
+        nc.addObserver(self,selector:#selector(systemRemapped(_:)),name:.GCControllerUserCustomizationsDidChange,object:nil)
+        for c in GCController.controllers() {attach(c)}
+    }
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        for d in devices.values {d.controller.physicalInputProfile.valueDidChangeHandler=nil}
+    }
+    var hasController:Bool {!devices.isEmpty}
+    var activeController:GCController? {(activeDevice ?? order.first).flatMap{devices[$0]?.controller}}
+    var connectedDevices:[ControllerDeviceSummary] {
+        order.compactMap {id in devices[id].map {d in
+            ControllerDeviceSummary(sessionID:d.sessionID,name:d.controller.vendorName ?? d.controller.productCategory,model:d.controller.productCategory)
+        }}
+    }
+    func selectController(_ session:UUID)->Bool {
+        guard let id=order.first(where:{devices[$0]?.sessionID==session}) else{return false}
+        activeDevice=id;return true
+    }
+    private func storeBindings() { if let d=try? JSONEncoder().encode(map) {UserDefaults.standard.set(d,forKey:store)} }
+    private static func makeSource(_ name:String,_ e:GCControllerElement,_ type:String,token:String, value:@escaping()->Float)->Source {
+        let ps=type.lowercased()
+        var text=e.localizedName ?? name
+        var mark:String? = nil
+        if ps.contains("playstation") || ps.contains("dualshock") || ps.contains("dualsense") {
+            let actual=((e.sfSymbolsName ?? "")+" "+(e.localizedName ?? "")).lowercased()
+            if actual.contains("xmark") || actual.contains("cross") {text="✕";mark="✕"}
+            else if actual.contains("triangle") {text="△";mark="△"}
+            else if actual.contains("square") {text="□";mark="□"}
+            else if actual.hasPrefix("circle.") || (e.localizedName ?? "").lowercased()=="circle" {text="○";mark="○"}
+            else if e.sfSymbolsName==nil {
+                switch name {
+                case GCInputButtonA: text="✕";mark="✕"
+                case GCInputButtonB: text="○";mark="○"
+                case GCInputButtonX: text="□";mark="□"
+                case GCInputButtonY: text="△";mark="△"
+                default:break
+                }
+            }
+            // Use the actual system's remapped symbol/name when available, not an assumed position.
+        }
+        if mark == nil {
+            let clean=text.utf8.allSatisfy {$0>=32 && $0<=126 && $0 != 44}
+            mark=clean ? "["+text+"]" : "["+name.filter {$0.isASCII && $0 != ","}+"]"
+        }
+        return Source(token:token,prompt:.init(text:text,symbolName:e.sfSymbolsName,titleMark:mark),value:value)
+    }
+    private static func discover(_ c:GCController)->[Source] {
+        let p=c.physicalInputProfile
+        var result=[Source]()
+        // All named profile buttons, including vendor-specific/paddles/touchpad clicks.
+        for name in p.buttons.keys.sorted() {
+            guard let e=p.buttons[name] else {continue}
+            result.append(makeSource(name,e,c.productCategory,token:"b|"+name){e.isPressed ? 1:0})
+        }
+        // Named directional pads/sticks contain four directional button subelements.
+        for name in p.dpads.keys.sorted() {
+            guard let d=p.dpads[name] else {continue}
+            let dirs:[(String,GCControllerButtonInput)] = [("up",d.up),("down",d.down),("left",d.left),("right",d.right)]
+            for (dir,e) in dirs {result.append(makeSource(name+" "+dir,e,c.productCategory,token:"d|"+name+"|"+dir){e.value})}
+        }
+        // Non-pad accessibility/other axes can be assigned independently by sign.
+        for name in p.axes.keys.sorted() {
+            guard let e=p.axes[name] else {continue}
+            let signs:[(String,Float)]=[("+",1),("-", -1)]
+            for (sign,mult) in signs {
+                result.append(makeSource(name+" "+sign,e,c.productCategory,token:"x|"+name+"|"+sign){e.value*mult})
+            }
+        }
+        return result
+    }
+    private static func usual(_ sources:[Source])->[Binding] {
+        let values:[(PadAction,String)] = [
+            (.a,"b|"+GCInputButtonA),(.b,"b|"+GCInputButtonB),(.x,"b|"+GCInputButtonX),(.y,"b|"+GCInputButtonY),
+            (.l,"b|"+GCInputLeftShoulder),(.r,"b|"+GCInputRightShoulder),(.zl,"b|"+GCInputLeftTrigger),(.zr,"b|"+GCInputRightTrigger),
+            (.plus,"b|"+GCInputButtonMenu),(.minus,"b|"+GCInputButtonOptions),
+            (.lsClick,"b|"+GCInputLeftThumbstickButton),(.rsClick,"b|"+GCInputRightThumbstickButton),
+            (.up,"d|"+GCInputDirectionPad+"|up"),(.down,"d|"+GCInputDirectionPad+"|down"),
+            (.left,"d|"+GCInputDirectionPad+"|left"),(.right,"d|"+GCInputDirectionPad+"|right"),
+            (.lsUp,"d|"+GCInputLeftThumbstick+"|up"),(.lsDown,"d|"+GCInputLeftThumbstick+"|down"),
+            (.lsLeft,"d|"+GCInputLeftThumbstick+"|left"),(.lsRight,"d|"+GCInputLeftThumbstick+"|right"),
+            (.rsUp,"d|"+GCInputRightThumbstick+"|up"),(.rsDown,"d|"+GCInputRightThumbstick+"|down"),
+            (.rsLeft,"d|"+GCInputRightThumbstick+"|left"),(.rsRight,"d|"+GCInputRightThumbstick+"|right")]
+        let available=Set(sources.map{$0.token})
+        return values.compactMap{available.contains($0.1) ? Binding(action:$0.0.rawValue,token:$0.1):nil}
+    }
+    @objc private func joined(_ n:Notification) {if let c=n.object as? GCController {attach(c)}}
+    @objc private func left(_ n:Notification) {
+        guard let c=n.object as? GCController else {return};let id=ObjectIdentifier(c)
+        devices.removeValue(forKey:id);order.removeAll{$0==id}
+        c.physicalInputProfile.valueDidChangeHandler=nil
+        if activeDevice==id {activeDevice=order.first}
+        emit();onDisconnect?();onDevices?()
+    }
+    @objc private func systemRemapped(_ n:Notification){
+        // Re-read actual symbols/names from the system, even after changes in iOS Settings.
+        // Framework notification object may differ by OS revision, so refresh all live pads.
+        let cs=order.compactMap{devices[$0]?.controller}
+        for c in cs {
+            let id=ObjectIdentifier(c);devices.removeValue(forKey:id);order.removeAll{$0==id};attach(c)
+        }
+        emit();onDevices?()
+    }
+    private func attach(_ c:GCController) {
+        let id=ObjectIdentifier(c);guard devices[id]==nil else{return}
+        let sources=Self.discover(c),type=c.productCategory+"|"+(c.vendorName ?? "")+"|"+sources.map{$0.token}.joined(separator:";")
+        let d=Device(c,type:type,sources:sources);devices[id]=d;order.append(id)
+        if activeDevice==nil {activeDevice=id}
+        if map[type]==nil {map[type]=Self.usual(sources)}
+        c.handlerQueue=DispatchQueue.main
+        d.active=Set(sources.filter{$0.value()>=0.55}.map{$0.token})
+        d.blocked=Set(sources.filter{$0.value()>0.15}.map{$0.token})
+        c.physicalInputProfile.valueDidChangeHandler = { [weak self,weak c] _,_ in
+            if let c=c { self?.changed(c) }
+        }
+        emit();onDevices?()
+    }
+    func reset() {
+        for d in devices.values {d.mask=0;d.axes=PadAxes();d.blocked.formUnion(d.sources.filter{$0.value()>0.15}.map{$0.token})}
+        emit()
+    }
+    func setEnabled(_ enabled:Bool) { self.enabled=enabled; reset() }
+    private func changed(_ c:GCController) {
+        let id=ObjectIdentifier(c);guard let d=devices[id] else{return}
+        let previous=d.active, now=Set(d.sources.filter{ $0.value() >= (previous.contains($0.token) ? 0.35:0.55)}.map{$0.token})
+        d.active=now;d.blocked.formIntersection(Set(d.sources.filter{$0.value()>0.15}.map{$0.token}))
+        let rising=now.subtracting(previous)
+        // Capture only a newly pressed real event. Preserve user-added binding order;
+        // if multiple aliases rise together, favor buttons, then d-pad, then raw axes.
+        if let cap=capture,let source=d.sources.first(where:{rising.contains($0.token)}) {
+            guard cap.authorize() else {capture=nil;reset();return}
+            var bs=map[d.type] ?? []
+            if !cap.append {bs.removeAll{$0.action==cap.action.rawValue}}
+            let new=Binding(action:cap.action.rawValue,token:source.token)
+            if !bs.contains(new){bs.append(new)}
+            map[d.type]=bs;storeBindings();capture=nil;activeDevice=id;reset();cap.done(source.prompt);onActivity?();return
+        }
+        if !rising.isEmpty {activeDevice=id;onActivity?()}
+        let ready=now.subtracting(d.blocked)
+        d.mask=0;d.axes=PadAxes()
+        if enabled {
+            var magnitude=[PadAction:Float]()
+            for b in map[d.type] ?? [] {
+                guard !d.blocked.contains(b.token),let a=PadAction(rawValue:b.action),let source=d.sources.first(where:{$0.token==b.token}) else{continue}
+                if (PadAction.lsUp.rawValue...PadAction.rsRight.rawValue).contains(a.rawValue) {
+                    // Preserve live controller stick magnitude, including when an axis is remapped.
+                    let raw=source.value()
+                    let t=raw.isFinite ? min(1,max(0,(raw-0.15)/0.85)) : 0
+                    magnitude[a]=max(magnitude[a] ?? 0,t)
+                } else if ready.contains(b.token) {d.mask |= a.mask}
+            }
+            func v(_ a:PadAction)->Float {magnitude[a] ?? 0}
+            d.axes.lx=v(.lsRight)-v(.lsLeft);d.axes.ly=v(.lsUp)-v(.lsDown)
+            d.axes.rx=v(.rsRight)-v(.rsLeft);d.axes.ry=v(.rsUp)-v(.rsDown);d.axes.normalize()
+        }
+        emit()
+    }
+    private func emit(){
+        onMask?(devices.values.reduce(0){$0 | $1.mask})
+        var merged=PadAxes()
+        // Stable connection order gives deterministic tie-breaking.
+        for id in order {guard let a=devices[id]?.axes else{continue}
+            if a.lx*a.lx+a.ly*a.ly>merged.lx*merged.lx+merged.ly*merged.ly {merged.lx=a.lx;merged.ly=a.ly}
+            if a.rx*a.rx+a.ry*a.ry>merged.rx*merged.rx+merged.ry*merged.ry {merged.rx=a.rx;merged.ry=a.ry}
+        }
+        onAxes?(merged)
+    }
+    func beginCapture(_ action:PadAction,append:Bool,authorize:@escaping()->Bool,done:@escaping(InputPrompt)->Void) {
+        capture=(action,append,authorize,done);reset()
+    }
+    func cancelCapture(){capture=nil}
+    func clear(_ action:PadAction) {
+        guard let id=activeDevice ?? order.first,let d=devices[id] else{return}
+        map[d.type]?.removeAll{$0.action==action.rawValue};storeBindings();reset();onActivity?()
+    }
+    func prompts(for action:PadAction)->[InputPrompt] {
+        guard let id=activeDevice ?? order.first,let d=devices[id] else{return []}
+        return (map[d.type] ?? []).filter{$0.action==action.rawValue}.compactMap { b in d.sources.first{$0.token==b.token}?.prompt }
+    }
+}

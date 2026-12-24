@@ -1,0 +1,25 @@
+--- a/runtime/src/hle/mic.cpp
++++ b/runtime/src/hle/mic.cpp
+@@ -3,6 +3,9 @@
+ #include "../runtime.h"
+ #include "../savestate.h"
+ #include "mic_ring.h"
++#if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
++#include "CSIOSAccessories.h"
++#endif
+ 
+ // Held A is the noise. The game wants 75 loud steps of 30 a second within the first 105: the first 1.3 s count as loud
+ // for everybody, which gives time to read the hint; not pressing still fails.
+@@ -64,7 +67,11 @@
+     if (e == 0) {
+         MicRing& m = g_mic.ring;
+         const uint64_t now = timebase::guest_now();
+-        const bool loud = now - m.opened < kGrace || input::held(input::kA);
++        const bool loud = now - m.opened < kGrace || input::held(input::kA)
++#if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
++            || cs_ios_mic_loud()
++#endif
++            ;
+         m.fill(now, timebase::kTicksPerSec, loud, [](uint32_t i, int16_t v) { st16(g_mic.buffer + i * 2, (uint16_t)v); });
+         uint32_t out = arg(c, 1);
+         st32(out, kStateReady | (m.open ? kStateData : 0));

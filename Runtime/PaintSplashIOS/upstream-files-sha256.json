@@ -1,0 +1,10 @@
+{
+  "commit": "c0ccf4b74c224f4e2957e64863a008fbdd6612cc",
+  "files": {
+    "CMakeLists.txt": "971ad7b7a4c12679e022dd6ce9fbf0f73e557ce0cd829b6a0c62a2074aa26180",
+    "runtime/src/core.cpp": "c42cae12d2d6076a96f8cce927ce02f662a453f4f84e0fcbe623fa74a9972c4c",
+    "runtime/src/main.cpp": "c159ba422b072c2e4b2e0065bf88b87b628490bc53f1275ef60652d8617fcb72",
+    "runtime/src/platform.cpp": "a1152ae530ef9f94ce2cf1148d83cb9f3484a9af1f75e82c3623aec16b45b25d",
+    "runtime/src/platform.h": "1de44a99d82a9c6609c5caec75cb72aad055e75159462722951434795847dcb3"
+  }
+}
