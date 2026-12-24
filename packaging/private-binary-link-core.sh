@@ -23,7 +23,15 @@ CS_IOS_BUNDLE_ID="$bundle" CS_IOS_DEPLOYMENT_TARGET=15.0 \
     "$support/packaging/CSIOSDeviceDepsFromLocal.cmake" "$settings" "$binding" "$support/packaging/NativeAppInfo.plist" "$work/config"
 # Real private device target only, no signing or resources. Keep all generated
 # source/link logs private until encrypted result publication.
-cmake --build "$work/config/project" --config Release --target paintsplash --parallel 2
+# CMake configuration feature probes remain real, sequential SDK checks. For
+# the subsequent Xcode build only, allow three workers on a sufficiently
+# provisioned host, retaining two for smaller/unknown runners.
+workers=2
+cpu=$(sysctl -n hw.logicalcpu 2>/dev/null || printf '0')
+ram=$(sysctl -n hw.memsize 2>/dev/null || printf '0')
+if [[ "$cpu" =~ ^[0-9]+$ && "$ram" =~ ^[0-9]+$ ]] && (( cpu >= 4 && ram >= 12884901888 )); then workers=3; fi
+printf 'Verified host build worker limit: %s\n' "$workers"
+cmake --build "$work/config/project" --config Release --target paintsplash --parallel "$workers"
 python3 -B - "$work" <<'PY'
 import pathlib,sys
 root=pathlib.Path(sys.argv[1]); project=root/'config/project'

@@ -82,7 +82,9 @@ if(NOT TARGET archive_static)
 endif()
 # Ensure static closure even when libarchive's early configure probes could not
 # link the not-yet-built CMake target. Check its actual LZMA support configuration.
-target_link_libraries(archive_static PUBLIC liblzma ZLIB::ZLIB)
+# Upstream libarchive uses the plain signature for archive_static. Keep
+# that signature consistently: plain library dependencies are transitive.
+target_link_libraries(archive_static liblzma ZLIB::ZLIB)
 # The public FFmpeg decoder is compiled in separate reviewed device-only build.
 # No macOS library or downloaded proprietary decoder is acceptable.
 find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
