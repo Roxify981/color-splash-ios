@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   sdk_compile_link:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - name: Check out independent support code
@@ -23,6 +23,10 @@ jobs:
             /runtime/src/
             /runtime/include/
             /runtime/tools/
+            /runtime/third_party/cemu/
+            /runtime/third_party/fmt/
+            /runtime/third_party/zstd/
+            /runtime/third_party/lzma920/
             /cmake/
             /CMakeLists.txt
             /LICENSE

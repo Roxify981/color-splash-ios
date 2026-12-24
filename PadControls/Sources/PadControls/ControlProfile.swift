@@ -13,7 +13,7 @@ public struct KeyboardChord: Codable, Equatable {
     public var hid: Int
     public var modifiers: UInt
     public var label: String
-    public init(key:UIKey) {
+    @MainActor public init(key:UIKey) {
         hid = Int(key.keyCode.rawValue)
         modifiers = Self.modifierBits(key)
         let names = [40:"Enter",41:"Esc",42:"Backspace",43:"Tab",44:"Space",79:"→",80:"←",81:"↓",82:"↑",224:"Ctrl",225:"Shift",226:"Opt",227:"Cmd",228:"Ctrl R",229:"Shift R",230:"Opt R",231:"Cmd R"]
@@ -28,12 +28,12 @@ public struct KeyboardChord: Codable, Equatable {
         label = prefix + text
     }
     init(hid:Int,modifiers:UInt,label:String) {self.hid=hid;self.modifiers=modifiers;self.label=label}
-    static func modifierBits(_ k:UIKey)->UInt {
+    @MainActor static func modifierBits(_ k:UIKey)->UInt {
         let all:UIKeyModifierFlags = [.shift,.control,.alternate,.command,.alphaShift]
         return k.modifierFlags.intersection(all).rawValue
     }
     public var isModifier:Bool {(224...231).contains(hid)}
-    public func matches(_ key:UIKey)->Bool {hid==Int(key.keyCode.rawValue) && modifiers==Self.modifierBits(key)}
+    @MainActor public func matches(_ key:UIKey)->Bool {hid==Int(key.keyCode.rawValue) && modifiers==Self.modifierBits(key)}
 }
 public struct ControlBinding: Codable, Equatable {
     public var action: Int
@@ -57,8 +57,8 @@ public struct ControlProfile: Codable {
             return .init(action:i, hid:keys[i], keyName:labels[i], nx:coords[i].0, ny:coords[i].1, diameter:48, visible:i<4 || (14...17).contains(i))
         })
     }
-    public mutating func bind(_ action:PadAction, key:UIKey?, append:Bool = false) {
-        bind(action,chord:key.map(KeyboardChord.init),append:append)
+    @MainActor public mutating func bind(_ action:PadAction, key:UIKey?, append:Bool = false) {
+        bind(action,chord:key.map{KeyboardChord(key:$0)},append:append)
     }
     public mutating func bind(_ action:PadAction,chord:KeyboardChord?,append:Bool = false) {
         let i=action.rawValue
@@ -68,7 +68,7 @@ public struct ControlProfile: Codable {
         bindings[i].hid=keys.first?.hid
         bindings[i].keyName=keys.first?.label ?? ""
     }
-    public func keyboardMask(_ key:UIKey)->UInt32 {
+    @MainActor public func keyboardMask(_ key:UIKey)->UInt32 {
         bindings.reduce(0){ m,b in
             guard let a=PadAction(rawValue:b.action), b.chords.contains(where:{$0.matches(key)}) else {return m}
             return m | a.mask
@@ -92,9 +92,12 @@ public struct ControlProfile: Codable {
     public static func paintKeyboardMark(_ c:KeyboardChord)->String {
         // Paint Splash's current mark text parser recognizes ASCII and a few symbols.
         // Keep native prompt exact, even when title renderer requires a fallback.
-        if c.label == "," {return "[Comma]"}
-        let good = c.label.utf8.allSatisfy { $0 >= 32 && $0 <= 126 && $0 != 44 }
-        return good && !c.label.isEmpty ? "[" + c.label + "]" : "[HID \(c.hid)]"
+        let label=c.label.replacingOccurrences(of:",",with:"Comma")
+            .replacingOccurrences(of:"←",with:"Left").replacingOccurrences(of:"→",with:"Right")
+            .replacingOccurrences(of:"↑",with:"Up").replacingOccurrences(of:"↓",with:"Down")
+            .replacingOccurrences(of:"↵",with:"Enter").replacingOccurrences(of:"⌫",with:"Backspace")
+        let good = label.utf8.allSatisfy { $0 >= 32 && $0 <= 126 && $0 != 44 }
+        return good && !label.isEmpty ? "[" + label + "]" : "[HID \(c.hid)]"
     }
     func validOrDefault() -> Self {
         guard version == 1, bindings.count==24 || bindings.count==PadAction.allCases.count else {return .defaults}

@@ -2,6 +2,7 @@
 #import "CSIOSNativeWindow.h"
 #import "CSPaintSplashDisplayClock.h"
 #import "CSNativeInputBridge.h"
+#import <dispatch/dispatch.h>
 #include "CSPaintSplashDisplay.hpp"
 #include "CSPaintSplashTitleRenderer.hpp"
 #include "game_state.h"
@@ -34,6 +35,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     CSScaleState _scale;
     CSScaleObservation _lastObservation;
     uint32_t _drawableW,_drawableH,_screenHz;
+    double _contentAspect;
     BOOL _prepared,_rendererStarted,_surfaceActive,_gamePadReady;
     BOOL _bridgeLayoutInFlight,_layoutDirty,_geometryDirty,_confirmedMode,_lastRequestedMode;
     uint64_t _geometryGeneration;
@@ -70,7 +72,8 @@ CSThermal thermal(NSProcessInfoThermalState t){
 - (BOOL)isGamePadReady{return _gamePadReady;}
 - (void)syncReady{
     BOOL now=_prepared&&_rendererStarted&&_surfaceActive&&_confirmedMode&&
-        !_geometryDirty&&!_layoutDirty&&!_bridgeLayoutInFlight&&_drawableW&&_drawableH&&self.window!=nil;
+        !_geometryDirty&&!_layoutDirty&&!_bridgeLayoutInFlight&&_drawableW&&_drawableH&&
+        std::isfinite(_contentAspect)&&_contentAspect>0&&self.window!=nil;
     if(now!=_gamePadReady){
         _gamePadReady=now;_curtain.hidden=now;
         if(!now)[self cancelStylus];
@@ -140,10 +143,22 @@ CSThermal thermal(NSProcessInfoThermalState t){
 - (void)pollTitleMode{
     if(!_rendererStarted||!_surfaceActive)return;
     BOOL actual=(game_state::now() & game_state::kOffTv)!=0;
+    const double aspect=actual?(double)gfx::drc_picture_aspect():0.0;
+    if(!std::isfinite(aspect)||aspect<=0){
+        if(_contentAspect>0)[self cancelStylus];
+        _contentAspect=0;
+    }else if(!(_contentAspect>0)||std::abs(aspect-_contentAspect)>0.0001){
+        // Guest can change the DRC image extent or visible aspect independently
+        // of a UIKit resize (e.g. 854/864 logical widths). Do not convert a held
+        // touch into an accidental swipe as the content rectangle changes.
+        [self cancelStylus];_contentAspect=aspect;
+        cs_ps_input_cursor_aspect(aspect);
+    }
     if(actual!=_lastRequestedMode||actual!=_confirmedMode){
         _layoutDirty=YES;_lastRequestedMode=actual;
         if(!actual){_confirmedMode=NO;[self syncReady];}
     }
+    [self syncReady];
     [self flushLayout];
 }
 - (void)flushLayout{
@@ -178,7 +193,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     _surfaceActive=active;
     if(_prepared)cs_ios_native_covered(!active||!_drawableW||!_drawableH);
     if(!active){
-        [self cancelStylus];[_displayClock stop];_confirmedMode=NO;
+        [self cancelStylus];[_displayClock stop];_confirmedMode=NO;_contentAspect=0;
     }else if(_rendererStarted){
         _geometryDirty=YES;_layoutDirty=YES;
         [_displayClock applyPresentationFPS:_requestedFPS screen:self.window.screen];
@@ -202,8 +217,13 @@ CSThermal thermal(NSProcessInfoThermalState t){
 }
 - (CGRect)contentRect{
     if(!self.gamePadReady)return CGRectNull;
-    const double aspect=gfx::drc_picture_aspect();
-    if(!std::isfinite(aspect)||aspect<=0||!_drawableW||!_drawableH)return CGRectNull;
+    // Fail closed during a native surface-mode/aspect transition even before
+    // the next observation timer tick has processed it.
+    if(!(game_state::now() & game_state::kOffTv))return CGRectNull;
+    const double currentAspect=gfx::drc_picture_aspect();
+    const double aspect=_contentAspect;
+    if(!std::isfinite(currentAspect)||!std::isfinite(aspect)||aspect<=0||
+       std::abs(currentAspect-aspect)>0.0001||!_drawableW||!_drawableH)return CGRectNull;
     const double fw=std::min((double)_drawableW,_drawableH*aspect),fh=fw/aspect;
     const CGRect b=self.bounds;
     return CGRectMake(b.origin.x+((double)_drawableW-fw)/2/_drawableW*b.size.width,
@@ -291,19 +311,25 @@ CSThermal thermal(NSProcessInfoThermalState t){
 }
 - (void)memoryWarning:(NSNotification*)notification{
     (void)notification;
-    if(!_rendererStarted)return;
-    dispatch_async(_bridge,^{
-        auto urgent=self->_lastObservation;urgent.memoryWarning=true;
-        csios::PaintSplashTitleRenderer target(self->_scale,*self->_display);target.updateScale(urgent,0);
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(!self->_rendererStarted)return;
+        dispatch_async(self->_bridge,^{
+            auto urgent=self->_lastObservation;urgent.memoryWarning=true;
+            csios::PaintSplashTitleRenderer target(self->_scale,*self->_display);
+            target.updateScale(urgent,0);
+        });
     });
 }
 - (void)thermalChanged:(NSNotification*)notification{
     (void)notification;
-    if(!_rendererStarted)return;
-    const auto t=thermal(NSProcessInfo.processInfo.thermalState);
-    dispatch_async(_bridge,^{
-        auto urgent=self->_lastObservation;urgent.thermal=t;
-        csios::PaintSplashTitleRenderer target(self->_scale,*self->_display);target.updateScale(urgent,0);
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(!self->_rendererStarted)return;
+        const auto t=thermal(NSProcessInfo.processInfo.thermalState);
+        dispatch_async(self->_bridge,^{
+            auto urgent=self->_lastObservation;urgent.thermal=t;
+            csios::PaintSplashTitleRenderer target(self->_scale,*self->_display);
+            target.updateScale(urgent,0);
+        });
     });
 }
 - (void)dealloc{

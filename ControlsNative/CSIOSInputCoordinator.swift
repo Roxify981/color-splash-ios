@@ -6,7 +6,7 @@ import PadControls
 /// launcher or extra screen. Its only visual views are the requested virtual
 /// buttons, hidden automatically when any hardware input device is connected.
 /// Main thread only. The C/ObjC entry points compile with CSNativeInputBridging.h.
-@objc(CSIOSInputCoordinator)
+@MainActor @objc(CSIOSInputCoordinator)
 public final class CSIOSInputCoordinator:NSObject {
     private let overlay:ControlOverlay
     private let settings:TitleControlsModel
@@ -28,7 +28,8 @@ public final class CSIOSInputCoordinator:NSObject {
         overlay.onVirtualPointerCancelled={cs_ps_input_cancel_virtual()}
         overlay.onPromptsChanged={[weak self] _,_ in self?.publishPrompts()}
         overlay.onHardwareConnectionChanged={[weak self] _ in self?.publishPrompts()}
-        settings.isGuestPageActive={id in cs_controls_is_active(id)}
+        overlay.onHardwareCaptureCancelled={[weak self] in self?.cancelCapture(true)}
+        settings.isGuestPageActive={id in cs_controls_is_active(id) && cs_native_title_page_active(id,UInt32(CS_NATIVE_TITLE_CONTROLS))}
         settings.onBindingCaptured={[weak self] g,a,p in self?.captured(g,a,p)}
         overlay.setGameplayInputEnabled(false)
         publishPrompts()
@@ -36,13 +37,18 @@ public final class CSIOSInputCoordinator:NSObject {
     @objc(setGameInputActive:)
     public func setGameInputActive(_ on:Bool){
         guard !stopped else{return}
-        if active == on{return}
+        if active == on {
+            // UIKit may independently resign input before readiness gets its next callback.
+            // Never re-enable guest gameplay while an authorized remap is in progress.
+            if on && capture==nil && !overlay.isGameplayInputEnabled {overlay.setGameplayInputEnabled(true)}
+            return
+        }
         active=on;lastHeartbeat=nil;accessories.setActive(on)
         if !on {
             // Disable guest first, then clear physical sources and stale menu actions.
             cs_ps_input_enable(false);cs_controls_invalidate()
             settings.invalidatePage();capture=nil;overlay.setGameplayInputEnabled(false)
-            overlay.resignFirstResponder()
+            _=overlay.resignFirstResponder()
         } else {
             cs_ps_input_enable(true);overlay.setGameplayInputEnabled(true)
             if overlay.window != nil {_=overlay.becomeFirstResponder()}
@@ -68,19 +74,59 @@ public final class CSIOSInputCoordinator:NSObject {
     @objc public func shutdown(){
         if stopped{return}
         setGameInputActive(false);stopped=true;overlay.removeFromSuperview()
-        accessories.shutdown();cs_ps_input_clear();cs_controls_invalidate()
+        accessories.shutdown();cs_ps_input_clear();cs_controls_invalidate();cs_title_prompts_clear()
     }
     private func publishPrompts(){
         let source:UInt32
         switch overlay.promptInput {case .touch:source=0;case .keyboard:source=1;case .controller:source=2}
         let marks=overlay.battleMarkNames
         _=marks.withCString{cs_ps_input_publish_marks(source,$0,marks.utf8.count)}
+        // Atomic publication for actual title-rendered tutorials outside any
+        // settings page. A reader never sees a mix of old and new action labels.
+        let tx=cs_title_prompts_begin(source)
+        guard tx != 0 else{return}
+        for (action,prompt) in overlay.resolvedPrompts {
+            let symbol=prompt.symbolName ?? ""
+            let ok=prompt.text.withCString { text in
+                prompt.titleMark.withCString { title in
+                    symbol.withCString { glyph in
+                        cs_title_prompts_put(tx,UInt32(action.rawValue),text,prompt.text.utf8.count,
+                             title,prompt.titleMark.utf8.count,glyph,symbol.utf8.count)
+                    }
+                }
+            }
+            if !ok {cs_title_prompts_abort(tx);return}
+        }
+        if !cs_title_prompts_commit(tx) {cs_title_prompts_abort(tx)}
     }
     private func payload(_ prompt:InputPrompt)->[String:Any]{
         ["text":prompt.text,"symbol":prompt.symbolName as Any? ?? NSNull(),"titleMark":prompt.titleMark]
     }
-    private func snapshot(_ gen:UInt64)->[String:Any]? {
+    private func snapshot(_ gen:UInt64,_ request:UInt64)->[String:Any]? {
         guard let rows=settings.rows(gen),let devices=settings.controllers(gen) else{return nil}
+        let tx=cs_title_control_rows_begin(gen,request,devices.count)
+        guard tx != 0 else{return nil}
+        // Typed metadata for the real guest menu callback. JSON remains for
+        // existing support consumers; guest controls page never parses JSON.
+        for row in rows {
+            let keyboard=row.keyboard.first?.titleMark ?? ""
+            let controller=row.controller.first?.titleMark ?? ""
+            let active=row.activePrompt?.titleMark ?? ""
+            let ok=row.name.withCString { name in
+                keyboard.withCString { key in controller.withCString { pad in active.withCString { current in
+                    cs_title_control_rows_put(tx,UInt32(row.action.rawValue),name,key,pad,current,
+                        row.keyboard.count,row.controller.count,row.touch.visible,row.touch.nx,row.touch.ny,row.touch.diameter)
+                }}}
+            }
+            if !ok {cs_title_control_rows_abort(tx);return nil}
+        }
+        for (index,device) in devices.enumerated() {
+            let ok=device.sessionID.uuidString.withCString { id in device.name.withCString { name in
+                device.model.withCString { model in cs_title_control_rows_put_device(tx,index,id,name,model)}
+            }}
+            if !ok {cs_title_control_rows_abort(tx);return nil}
+        }
+        if !cs_title_control_rows_commit(tx){cs_title_control_rows_abort(tx);return nil}
         let data=rows.map{r in ["action":r.action.rawValue,"name":r.name,
                 "touch":["x":r.touch.nx,"y":r.touch.ny,"diameter":r.touch.diameter,"visible":r.touch.visible],
                 "keyboard":r.keyboard.map(payload),"controller":r.controller.map(payload),
@@ -124,7 +170,7 @@ public final class CSIOSInputCoordinator:NSObject {
             cancelCapture(false);finish(settings.openVerifiedTitlePage(g));return
         }
         if q.operation==UInt32(CS_CM_SNAPSHOT){
-            if let data=snapshot(g){reply(g,r,UInt32(CS_CM_OK),data)}else{finish(false)}
+            if let data=snapshot(g,r){reply(g,r,UInt32(CS_CM_OK),data)}else{finish(false)}
             return
         }
         if q.operation==UInt32(CS_CM_CANCEL_CAPTURE){cancelCapture(true);finish(true);return}

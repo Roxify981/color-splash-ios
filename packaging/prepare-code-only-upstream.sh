@@ -11,7 +11,7 @@ shopt -s nullglob
 patches=("$support/Patches/0001-ios-input-prompt-source.patch" "$support/Patches/0002-ios-optional-mic-level.patch" "$support/PaintSplashDisplay/iOS/0001-ios-native-window.patch")
 runtime=("$support/Runtime/PaintSplashIOS/"*.patch)
 [[ ${#runtime[@]} -gt 0 ]] || { echo 'actual iOS runtime patch missing' >&2; exit 1; }
-patches+=("${runtime[@]}")
+patches+=("${runtime[@]}" "$support/Runtime/Mods/0001-ios-content-only-mount.patch")
 for p in "${patches[@]}"; do
     [[ -f "$p" ]] || { echo 'expected code-only patch is missing' >&2; exit 1; }
     git -C "$upstream" apply --check "$p"

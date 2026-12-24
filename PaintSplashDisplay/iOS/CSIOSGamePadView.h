@@ -24,8 +24,8 @@ extern "C" {
 // Call on main once renderer work is quiescent but Vulkan device is valid.
 // Completion occurs after upstream removes its swapchain on bridge queue.
 - (void)detachSurfaceAfterQuiescence:(void (^ _Nullable)(void))completion;
-- (BOOL)mapLocalPoint:(CGPoint)p toGamePadNormalizedX:(float *)x y:(float *)y;
-- (BOOL)mapNormalizedGamePadX:(float)x y:(float)y toLocalPoint:(CGPoint *)p;
+- (BOOL)mapLocalPoint:(CGPoint)p toGamePadNormalizedX:(float * _Nullable)x y:(float * _Nullable)y;
+- (BOOL)mapNormalizedGamePadX:(float)x y:(float)y toLocalPoint:(CGPoint * _Nullable)p;
 #ifdef __cplusplus
 // Called solely by the actual/title-gated settings target, never a host menu.
 - (void)queueVerifiedTitleVideoConfiguration:(const csios::TitleVideoConfiguration&)config;

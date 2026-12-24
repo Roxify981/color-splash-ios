@@ -3,7 +3,7 @@ import GameController
 import PadInputState
 
 /// Install above the GamePad view. Use only on the main thread.
-public final class ControlOverlay: UIView {
+@MainActor public final class ControlOverlay: UIView {
     public var onMaskChanged: ((UInt32) -> Void)?
     public var onAxesChanged: ((PadAxes)->Void)?
     public var onVirtualPointerCancelled:(()->Void)?
@@ -11,6 +11,7 @@ public final class ControlOverlay: UIView {
     public var onPromptsChanged: ((PromptInput,[PadAction:InputPrompt]) -> Void)?
     public var onKeyboardConnectionChanged: ((Bool)->Void)?
     public var onHardwareConnectionChanged: ((Bool)->Void)?
+    public var onHardwareCaptureCancelled:(()->Void)?
     private var keyCapture:(action:PadAction,append:Bool,authorize:()->Bool,done:(InputPrompt)->Void)?
     private var pendingModifier:KeyboardChord?
     public var onLayoutFinished: (() -> Void)?
@@ -20,7 +21,10 @@ public final class ControlOverlay: UIView {
     private var touchMask:UInt32 = 0
     private var controllerMask:UInt32 = 0
     private var keyboardHeld = [Int:UInt32]()
+    // A captured chord must not repeat into gameplay before physical release.
+    private var suppressedKeys=Set<Int>()
     private var gameplayEnabled = true
+    public var isGameplayInputEnabled:Bool {gameplayEnabled}
     private let controllerMapper = ControllerMapper()
     private var keyboardConnected = GCKeyboard.coalesced != nil
     public private(set) var promptInput:PromptInput = .touch
@@ -70,6 +74,7 @@ public final class ControlOverlay: UIView {
     /// A title settings adapter invokes this while its own menu owns navigation.
     /// UIKit ControlsEditor is only a reference/prototype, not a final external menu.
     public func setGameplayInputEnabled(_ enabled:Bool) {
+        if !enabled {suppressedKeys.formUnion(keyboardHeld.keys)}
         gameplayEnabled=enabled;controllerMapper.setEnabled(enabled);resetInput();refresh()
     }
     /// Nonshipping layout-test helper; final title must render its own settings page.
@@ -79,9 +84,15 @@ public final class ControlOverlay: UIView {
     private func clearTouchButtons() {
         contacts.removeAll();pad_sources_init(&state);touchMask=0;emitCombined()
     }
-    @objc private func lostFocus(_ note:Notification) {setGameplayInputEnabled(false)}
+    @objc private func lostFocus(_ note:Notification) {
+        cancelKeyboardCapture();cancelControllerCapture();setGameplayInputEnabled(false)
+        suppressedKeys.removeAll()
+    }
     @objc private func keyboardLeft(_ note:Notification) {
-        keyboardConnected=false;keyboardHeld.removeAll();emitCombined();cancelDepartingPointerIfReleased();onKeyboardConnectionChanged?(false);hardwareChanged()
+        let wasCapturing=keyCapture != nil
+        cancelKeyboardCapture()
+        keyboardConnected=false;keyboardHeld.removeAll();suppressedKeys.removeAll();emitCombined();cancelDepartingPointerIfReleased();onKeyboardConnectionChanged?(false);hardwareChanged()
+        if wasCapturing {onHardwareCaptureCancelled?()}
     }
     @objc private func keyboardJoined(_ note:Notification) {
         keyboardConnected=true;onKeyboardConnectionChanged?(true);hardwareChanged()
@@ -107,7 +118,8 @@ public final class ControlOverlay: UIView {
         return resigned
     }
     private func emitCombined() {
-        let m=gameplayEnabled ? touchMask | controllerMask | keyboardHeld.values.reduce(UInt32(0)){$0 | $1} : 0
+        let keyboardMask=keyboardHeld.values.reduce(UInt32(0)){$0 | $1}
+        let m:UInt32=gameplayEnabled ? (touchMask | controllerMask | keyboardMask):0
         guard m != heldMask else{return};heldMask=m;onMaskChanged?(m);tintButtons()
     }
     private func set(_ slot:Int32,_ m:UInt32) {touchMask=pad_sources_set(&state,slot,m);emitCombined()}
@@ -144,7 +156,7 @@ public final class ControlOverlay: UIView {
     }
     private func publishPrompts(){onPromptsChanged?(promptInput,resolvedPrompts)}
     public func beginKeyboardCapture(_ action:PadAction,append:Bool,authorize:@escaping()->Bool = {true},done:@escaping(InputPrompt)->Void) {
-        cancelControllerCapture();keyCapture=(action,append,authorize,done);pendingModifier=nil;resetInput()
+        cancelControllerCapture();keyCapture=(action,append,authorize,done);pendingModifier=nil;suppressedKeys.formUnion(keyboardHeld.keys);resetInput()
         _=becomeFirstResponder()
     }
     public func cancelKeyboardCapture(){keyCapture=nil;pendingModifier=nil}
@@ -230,15 +242,24 @@ public final class ControlOverlay: UIView {
         if keyCapture != nil {
             let candidates=presses.compactMap{$0.key}.map{KeyboardChord(key:$0)}.sorted{$0.hid<$1.hid}
             if down {
-                if let k=candidates.first(where:{!$0.isModifier}) {completeKeyCapture(k)}
-                else if let modifier=candidates.first {pendingModifier=modifier}
-            } else if let pending=pendingModifier,candidates.contains(where:{$0.hid==pending.hid}) {completeKeyCapture(pending)}
+                let new=candidates.filter{!suppressedKeys.contains($0.hid)}
+                suppressedKeys.formUnion(new.map{$0.hid})
+                if let k=new.first(where:{!$0.isModifier}) {completeKeyCapture(k)}
+                else if let modifier=new.first {pendingModifier=modifier}
+            } else {
+                for k in candidates {suppressedKeys.remove(k.hid)}
+                if let pending=pendingModifier,candidates.contains(where:{$0.hid==pending.hid}) {completeKeyCapture(pending)}
+            }
             // Capture consumes the chord; never send it to guest gameplay.
             return Set(presses.filter{$0.key==nil})
         }
         for press in presses {
             guard let key=press.key else {unhandled.insert(press);continue}
             let id=Int(key.keyCode.rawValue)
+            if suppressedKeys.contains(id) {
+                if !down {suppressedKeys.remove(id)}
+                continue
+            }
             if down && gameplayEnabled && !edit {
                 if !keyboardConnected {keyboardConnected=true;hardwareChanged()}
                 selectPrompt(.keyboard)
@@ -256,5 +277,12 @@ public final class ControlOverlay: UIView {
     }
     public override func pressesBegan(_ p:Set<UIPress>,with e:UIPressesEvent?) {let u=keys(p,down:true); if !u.isEmpty {super.pressesBegan(u,with:e)}}
     public override func pressesEnded(_ p:Set<UIPress>,with e:UIPressesEvent?) {let u=keys(p,down:false); if !u.isEmpty {super.pressesEnded(u,with:e)}}
-    public override func pressesCancelled(_ p:Set<UIPress>,with e:UIPressesEvent?) {let u=keys(p,down:false); if !u.isEmpty {super.pressesCancelled(u,with:e)}}
+    public override func pressesCancelled(_ p:Set<UIPress>,with e:UIPressesEvent?) {
+        // Cancellation is not a successful modifier-only chord capture.
+        let wasCapturing=keyCapture != nil
+        if wasCapturing {cancelKeyboardCapture()}
+        let u=keys(p,down:false)
+        if wasCapturing {onHardwareCaptureCancelled?()}
+        if !u.isEmpty {super.pressesCancelled(u,with:e)}
+    }
 }

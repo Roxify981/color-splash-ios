@@ -1,3 +1,6 @@
 #import "CSNativeInputBridge.h"
 #import "CSControlsMailbox.h"
 #import "CSIOSAccessories.h"
+#import "CSTitlePromptRegistry.h"
+#import "CSTitleControlRows.h"
+#import "CSIOSNativeTitlePage.h"

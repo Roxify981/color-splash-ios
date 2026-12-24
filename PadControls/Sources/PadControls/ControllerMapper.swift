@@ -1,5 +1,5 @@
 import UIKit
-import GameController
+@preconcurrency import GameController
 
 public struct InputPrompt: Equatable {
     public var text:String
@@ -8,7 +8,7 @@ public struct InputPrompt: Equatable {
     public init(text:String,symbolName:String? = nil,titleMark:String? = nil) {
         self.text=text; self.symbolName=symbolName; self.titleMark=titleMark ?? text
     }
-    public var image:UIImage? {symbolName.flatMap {UIImage(systemName:$0)}}
+    @MainActor public var image:UIImage? {symbolName.flatMap {UIImage(systemName:$0)}}
 }
 public enum PromptInput:Equatable {case touch,keyboard,controller}
 public struct PadAxes:Equatable {
@@ -28,7 +28,7 @@ public struct ControllerDeviceSummary: Equatable {
 
 /// Uses the live Game Controller profile, not a fixed list of accepted buttons.
 /// Digital guest actions can be assigned to any exposed button, pad direction or axis direction.
-final class ControllerMapper:NSObject {
+@MainActor final class ControllerMapper:NSObject {
     private struct Binding:Codable,Equatable {var action:Int;var token:String}
     private struct Source {
         var token:String
@@ -60,17 +60,21 @@ final class ControllerMapper:NSObject {
     var onDevices:(()->Void)?
     var enabled=true
     private let store="PadControllerBindings.v1"
-    override init() {
-        if let d=UserDefaults.standard.data(forKey:store),let b=try? JSONDecoder().decode([String:[Binding]].self,from:d){map=b}
+    private var customizationToken:NSObjectProtocol?
+    init(loadDefaults:Bool = true) {
+        if loadDefaults,let d=UserDefaults.standard.data(forKey:store),let b=try? JSONDecoder().decode([String:[Binding]].self,from:d){map=b}
         super.init()
         let nc=NotificationCenter.default
         nc.addObserver(self,selector:#selector(joined(_:)),name:.GCControllerDidConnect,object:nil)
         nc.addObserver(self,selector:#selector(left(_:)),name:.GCControllerDidDisconnect,object:nil)
-        nc.addObserver(self,selector:#selector(systemRemapped(_:)),name:.GCControllerUserCustomizationsDidChange,object:nil)
+        customizationToken=nc.addObserver(forName:.GCControllerUserCustomizationsDidChange,object:nil,queue:.main){[weak self] note in
+            MainActor.assumeIsolated { self?.systemRemapped(note) }
+        }
         for c in GCController.controllers() {attach(c)}
     }
     deinit {
         NotificationCenter.default.removeObserver(self)
+        if let token=customizationToken {NotificationCenter.default.removeObserver(token)}
         for d in devices.values {d.controller.physicalInputProfile.valueDidChangeHandler=nil}
     }
     var hasController:Bool {!devices.isEmpty}
@@ -118,7 +122,7 @@ final class ControllerMapper:NSObject {
         // All named profile buttons, including vendor-specific/paddles/touchpad clicks.
         for name in p.buttons.keys.sorted() {
             guard let e=p.buttons[name] else {continue}
-            result.append(makeSource(name,e,c.productCategory,token:"b|"+name){e.isPressed ? 1:0})
+            result.append(makeSource(name,e,c.productCategory,token:"b|"+name){e.value})
         }
         // Named directional pads/sticks contain four directional button subelements.
         for name in p.dpads.keys.sorted() {
@@ -159,7 +163,7 @@ final class ControllerMapper:NSObject {
         if activeDevice==id {activeDevice=order.first}
         emit();onDisconnect?();onDevices?()
     }
-    @objc private func systemRemapped(_ n:Notification){
+    private func systemRemapped(_ n:Notification){
         // Re-read actual symbols/names from the system, even after changes in iOS Settings.
         // Framework notification object may differ by OS revision, so refresh all live pads.
         let cs=order.compactMap{devices[$0]?.controller}
@@ -178,7 +182,9 @@ final class ControllerMapper:NSObject {
         d.active=Set(sources.filter{$0.value()>=0.55}.map{$0.token})
         d.blocked=Set(sources.filter{$0.value()>0.15}.map{$0.token})
         c.physicalInputProfile.valueDidChangeHandler = { [weak self,weak c] _,_ in
-            if let c=c { self?.changed(c) }
+            // GameController explicitly uses its configured main queue.
+            // Synchronous handling preserves real press/release edges.
+            MainActor.assumeIsolated { if let c=c { self?.changed(c) } }
         }
         emit();onDevices?()
     }

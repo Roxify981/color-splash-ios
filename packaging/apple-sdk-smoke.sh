@@ -33,7 +33,7 @@ includes=(-I"$support/Display" -I"$support/Pointer" -I"$support/Resolution"
     -I"$support/ControlsBridge" -I"$support/ControlsNative" -I"$support/PaintSplashDisplay/iOS" -I"$support/Timing" -I"$support/Timing/PaintSplashAdaptation"
     -I"$support/Timing/TitleMenuBridge" -I"$support/PaintSplashDisplay" -I"$support/Runtime/include"
     -I"$support/Runtime/Mods" -I"$support/Runtime/PaintSplashIOS" -I"$upstream/runtime/include" -I"$upstream/runtime/src"
-    -I"$upstream/runtime/src/vk" -I"$vulkan" -I"$volk" -I"$vma" -I"$sdl" -DVK_USE_PLATFORM_METAL_EXT -DVK_NO_PROTOTYPES -DVMA_STATIC_VULKAN_FUNCTIONS=0 -DVMA_DYNAMIC_VULKAN_FUNCTIONS=1 -DVMA_VULKAN_VERSION=1001000)
+    -I"$upstream/runtime/src/vk" -I"$upstream/runtime/third_party/cemu" -I"$upstream/runtime/third_party/cemu/Cafe" -I"$upstream/runtime/third_party/fmt/include" -I"$upstream/runtime/third_party/zstd/lib" -I"$upstream/runtime/third_party/lzma920" -I"$vulkan" -I"$volk" -I"$vma" -I"$sdl" -DVK_USE_PLATFORM_METAL_EXT -DVK_NO_PROTOTYPES -DVMA_STATIC_VULKAN_FUNCTIONS=0 -DVMA_DYNAMIC_VULKAN_FUNCTIONS=1 -DVMA_VULKAN_VERSION=1001000)
 frameworks=(-framework Foundation -framework UIKit -framework Metal -framework QuartzCore
     -framework CoreGraphics -framework GameController -framework AVFoundation -framework CoreHaptics)
 device_objs=()
@@ -70,10 +70,24 @@ compile_mm Timing/PaintSplashAdaptation/CSPaintSplashDisplayClock.mm paintsplash
 "$cxx" "${common[@]}" "${includes[@]}" -std=c++17 -c "$support/packaging/apple-smoke/TitleHeaderCheck.cpp"     -o "$out/title_bridge_compile_only.o"
 # Real Vulkan/UIKit and input attachment source, compile-only here: the actual
 # title renderer and HLE state must supply its symbols in the private full link.
-"$cxx" "${common[@]}" "${includes[@]}" -std=c++17 -fobjc-arc -c "$support/PaintSplashDisplay/iOS/CSIOSNativeWindow.mm" -o "$out/native_window_compile_only.o"
-"$cxx" "${common[@]}" "${includes[@]}" -std=c++17 -fobjc-arc -c "$support/PaintSplashDisplay/iOS/CSIOSGamePadView.mm" -o "$out/gamepad_view_compile_only.o"
+"$cxx" "${common[@]}" "${includes[@]}" -std=c++20 -DPAINTSPLASH_TARGET_IOS=1 -fobjc-arc -c "$support/PaintSplashDisplay/iOS/CSIOSNativeWindow.mm" -o "$out/native_window_compile_only.o"
+"$cxx" "${common[@]}" "${includes[@]}" -std=c++20 -DPAINTSPLASH_TARGET_IOS=1 -fobjc-arc -c "$support/PaintSplashDisplay/iOS/CSIOSGamePadView.mm" -o "$out/gamepad_view_compile_only.o"
 "$cxx" "${common[@]}" "${includes[@]}" -std=c++17 -c "$support/ControlsNative/CSNativeInputBridge.cpp" -o "$out/native_input_compile_only.o"
-"$cxx" "${common[@]}" "${includes[@]}" -std=c++17 -c "$support/ControlsNative/CSControlsMailbox.cpp" -o "$out/input_mailbox_compile_only.o"
+"$cxx" "${common[@]}" "${includes[@]}" -std=c++20 -DPAINTSPLASH_IOS_NATIVE_INPUT=1 -c "$support/ControlsNative/CSControlsMailbox.cpp" -o "$out/input_mailbox_compile_only.o"
+# Actual native page/registry/compatibility adapters, no private title hook source.
+for row in \
+  ControlsNative/CSTitlePromptRegistry.cpp \
+  ControlsNative/CSTitleControlRows.cpp \
+  ControlsNative/CSTitleControlsPage.cpp \
+  Runtime/PaintSplashIOS/CSIOSNativeTitlePage.cpp \
+  Runtime/Mods/CSIOSContentMods.cpp \
+  Runtime/Mods/CSIOSModCompatibility.cpp \
+  Runtime/Mods/CSIOSModCatalog.cpp \
+  Timing/TitleMenuBridge/CSIOSNativeModsPage.cpp; do
+    stem="$(basename "$row" .cpp)"
+    "$cxx" "${common[@]}" "${includes[@]}" -std=c++20 -DPAINTSPLASH_TARGET_IOS=1 -DPAINTSPLASH_IOS_NATIVE_INPUT=1 -c "$support/$row" -o "$out/$stem.o"
+done
+"$cxx" "${common[@]}" "${includes[@]}" -std=c++20 -DPAINTSPLASH_TARGET_IOS=1 -fobjc-arc -c "$support/Runtime/PaintSplashIOS/CSIOSTitleVideoBridge.mm" -o "$out/title_video_bridge_compile_only.o"
 "$cxx" "${common[@]}" "${includes[@]}" -std=c++20 -DPAINTSPLASH_TARGET_IOS=1 -DPAINTSPLASH_IOS_NATIVE_INPUT=1 -c "$upstream/runtime/src/hle/system_stubs.cpp" -o "$out/title_input_hle_compile_only.o"
 "$cxx" "${common[@]}" "${includes[@]}" -std=c++20 -DPAINTSPLASH_TARGET_IOS=1 -DPAINTSPLASH_IOS_NATIVE_INPUT=1 -c "$upstream/runtime/src/hle/mic.cpp" -o "$out/title_mic_hle_compile_only.o"
 # If the actual runtime branch has been staged, compile the revised private
@@ -103,8 +117,21 @@ python3 -B "$support/Runtime/cmake/check_ios_archive.py" "$out/libPadControls.a"
 "$swift" -target "$target" -sdk "$sdk" -swift-version 5 -I "$out" -I "$out/PadInputState" -L "$out"     -module-cache-path "$out/swift-cache" "$support/packaging/apple-smoke/PadControlsSmoke.swift"     -lPadControls "$out/pad_input.o" -framework UIKit -framework GameController -o "$out/CSSwiftControlsLinkCheck"
 xcrun --sdk iphoneos vtool -show-build "$out/CSSwiftControlsLinkCheck"
 # Compile Swift attachment itself against real PadControls and native C headers.
-"$swift" -target "$target" -sdk "$sdk" -swift-version 5 -I "$out" -I "$out/PadInputState"     -Xcc -I"$support/ControlsNative" -Xcc -I"$support/ControlsBridge"     -import-objc-header "$support/ControlsNative/CSNativeInputBridging.h" -module-cache-path "$out/swift-cache"     -emit-library -static -emit-module -emit-module-path "$out/CSNativeInput.swiftmodule" -emit-objc-header -emit-objc-header-path "$out/CSNativeInput-Swift.h" -module-name CSNativeInput     "$support/ControlsNative/CSIOSInputCoordinator.swift" "$support/ControlsNative/CSIOSAccessoryDriver.swift" -o "$out/libCSNativeInput.a"
+"$swift" -target "$target" -sdk "$sdk" -swift-version 5 -I "$out" -I "$out/PadInputState"     -Xcc -I"$support/ControlsNative" -Xcc -I"$support/ControlsBridge" -Xcc -I"$support/Runtime/PaintSplashIOS" -Xcc -I"$support/Timing/TitleMenuBridge"     -import-objc-header "$support/ControlsNative/CSNativeInputBridging.h" -module-cache-path "$out/swift-cache"     -emit-library -static -emit-module -emit-module-path "$out/CSNativeInput.swiftmodule" -emit-objc-header -emit-objc-header-path "$out/CSNativeInput-Swift.h" -module-name CSNativeInput     "$support/ControlsNative/CSIOSInputCoordinator.swift" "$support/ControlsNative/CSIOSAccessoryDriver.swift" -o "$out/libCSNativeInput.a"
 python3 -B "$support/Runtime/cmake/check_ios_archive.py" "$out/libCSNativeInput.a" --deployment 15.0
+# Real Swift coordinator + genuine control bridges, with one original toy
+# title-side prompt callback solely to close the test executable link. This
+# fixture must never enter the actual game target or claim title functionality.
+"$cxx" "${common[@]}" "${includes[@]}" -std=c++20 -c "$support/packaging/apple-smoke/InputPromptFixture.cpp" -o "$out/prompt_fixture.o"
+"$swift" -target "$target" -sdk "$sdk" -swift-version 5 -parse-as-library -I "$out" -I "$out/PadInputState" -L "$out" \
+    -module-cache-path "$out/swift-cache" "$support/packaging/apple-smoke/NativeInputSmoke.swift" \
+    -lCSNativeInput -lPadControls "$out/pad_input.o" \
+    "$out/native_input_compile_only.o" "$out/input_mailbox_compile_only.o" "$out/CSTitlePromptRegistry.o" \
+    "$out/CSTitleControlRows.o" "$out/CSIOSNativeTitlePage.o" "$out/prompt_fixture.o" \
+    "$out/input.o" "$out/accessories.o" "$out/pointer.o" -lc++ \
+    -framework UIKit -framework Foundation -framework GameController -framework CoreHaptics -framework AVFoundation \
+    -o "$out/CSNativeInputLinkCheck"
+xcrun --sdk iphoneos vtool -show-build "$out/CSNativeInputLinkCheck"
 # Optional libarchive interfaces; if supplied, compile the actual archive shim and all Swift mod files.
 # A full device library may be supplied, e.g. from build-libarchive-sdk-smoke.sh.
 if [[ -n "${CS_ARCHIVE_HEADERS:-}" ]]; then
@@ -113,11 +140,15 @@ if [[ -n "${CS_ARCHIVE_HEADERS:-}" ]]; then
     cp "$support/ModImport/Sources/CSArchiveShim/include/CSArchiveShim.h" "$out/CSArchiveShim/"
     printf 'module CSArchiveShim { header "CSArchiveShim.h" export * }\n' > "$out/CSArchiveShim/module.modulemap"
     "$clang" "${common[@]}" -std=c11 -I"$CS_ARCHIVE_HEADERS" -I"$out/CSArchiveShim"         -c "$support/ModImport/Sources/CSArchiveShim/CSArchiveShim.c" -o "$out/archive_shim.o"
-    "$swift" -target "$target" -sdk "$sdk" -swift-version 5 -I "$out/CSArchiveShim" -module-cache-path "$out/swift-cache"         -emit-library -static -emit-module -emit-module-path "$out/CSModImport.swiftmodule" -module-name CSModImport         "$support"/ModImport/Sources/CSModImport/*.swift -o "$out/libCSModImport.a"
+    "$swift" -target "$target" -sdk "$sdk" -swift-version 5 -I "$out/CSArchiveShim" -I "$support/ModImport/Sources/CSIOSModCompatibilityABI" -module-cache-path "$out/swift-cache"         -emit-library -static -emit-module -emit-module-path "$out/CSModImport.swiftmodule" -module-name CSModImport         "$support"/ModImport/Sources/CSModImport/*.swift -o "$out/libCSModImport.a"
     python3 -B "$support/Runtime/cmake/check_ios_archive.py" "$out/libCSModImport.a" --deployment 15.0
+    # Fail if the production conditional Swift ABI silently compiled out.
+    xcrun --sdk iphoneos nm -gU "$out/libCSModImport.a" > "$out/mod-swift-symbols.txt"
+    grep -Eq '[[:space:]]_cs_ios_scan_dropped_mods_at_boot$' "$out/mod-swift-symbols.txt"
+    grep -Eq '[[:space:]]_cs_ios_schedule_dropped_mods_scan$' "$out/mod-swift-symbols.txt"
     if [[ -n "${CS_ARCHIVE_LIBRARY:-}" ]]; then
         python3 -B "$support/Runtime/cmake/check_ios_archive.py" "$CS_ARCHIVE_LIBRARY" --deployment 15.0
-        "$swift" -target "$target" -sdk "$sdk" -swift-version 5 -I "$out" -I "$out/CSArchiveShim" -L "$out"             -module-cache-path "$out/swift-cache" "$support/packaging/apple-smoke/ArchiveModSmoke.swift"             -lCSModImport "$out/archive_shim.o" "$CS_ARCHIVE_LIBRARY" -lz -liconv -framework UIKit             -o "$out/CSModImportLinkCheck"
+        "$swift" -target "$target" -sdk "$sdk" -swift-version 5 -I "$out" -I "$out/CSArchiveShim" -I "$support/ModImport/Sources/CSIOSModCompatibilityABI" -L "$out"             -module-cache-path "$out/swift-cache" "$support/packaging/apple-smoke/ArchiveModSmoke.swift"             -lCSModImport "$out/archive_shim.o" "$CS_ARCHIVE_LIBRARY" "$out/CSIOSContentMods.o" "$out/CSIOSModCompatibility.o" "$out/CSIOSModCatalog.o" -lc++ -lz -liconv -framework UIKit             -o "$out/CSModImportLinkCheck"
         xcrun --sdk iphoneos vtool -show-build "$out/CSModImportLinkCheck"
     else
         echo 'Archive and mod import compiled; archive decoder link is intentionally not verified.'

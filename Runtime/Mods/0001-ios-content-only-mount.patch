@@ -1,0 +1,116 @@
+diff --git a/runtime/src/hle/fs.cpp b/runtime/src/hle/fs.cpp
+--- a/runtime/src/hle/fs.cpp
++++ b/runtime/src/hle/fs.cpp
+@@ -23,6 +23,9 @@
+ #include "../mem_writes.h"
+ #include "../one_picture.h"
+ #include "../packs.h"
++#ifdef PAINTSPLASH_TARGET_IOS
++#include "CSIOSContentMods.hpp"
++#endif
+ #include "../platform.h"
+ #include "../runtime.h"
+ #include "../savestate.h"
+@@ -257,6 +260,9 @@
+     struct stat st;
+     if (stat(hp.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return FS_NOT_FILE;
+     const bool writable = mode.find_first_of("wa+") != std::string::npos;
++#ifdef PAINTSPLASH_TARGET_IOS
++    if (writable && !cs_ios_content_mods::writableGuestPath(gpath)) return FS_ACCESS_ERROR;
++#endif
+     const bool save = gpath.rfind("/vol/save/", 0) == 0;
+     if (writable) {
+         make_parent_dirs(hp);
+@@ -326,6 +332,9 @@
+ 
+ int32_t do_make_dir(uint32_t client, const std::string& path) {
+     std::string resolved = resolve_guest(client, path);
++#ifdef PAINTSPLASH_TARGET_IOS
++    if (!cs_ios_content_mods::writableGuestPath(resolved)) return FS_ACCESS_ERROR;
++#endif
+     std::string hp = host_path(resolved);
+     while (hp.size() > 1 && hp.back() == '/') hp.pop_back();
+     struct stat st;
+@@ -895,6 +904,9 @@
+         uint64_t pos = r.u64();
+         std::string host = host_path(gp), final_host, part;
+         bool writer = mode.find_first_of("wa+") != std::string::npos;
++#ifdef PAINTSPLASH_TARGET_IOS
++        if (writer && !cs_ios_content_mods::writableGuestPath(gp)) { LOG("[savestate] rejected immutable mount writer"); continue; }
++#endif
+         FILE* f = nullptr;
+         if (writer && gp.rfind("/vol/save/", 0) == 0) {
+             final_host = host;
+diff --git a/runtime/src/packs.cpp b/runtime/src/packs.cpp
+--- a/runtime/src/packs.cpp
++++ b/runtime/src/packs.cpp
+@@ -1,5 +1,8 @@
+ // Mod packs (see packs.h).
+ #include "packs.h"
++#ifdef PAINTSPLASH_TARGET_IOS
++#include "CSIOSContentMods.hpp"
++#endif
+ 
+ #include <dirent.h>
+ #include <sys/stat.h>
+@@ -682,6 +685,10 @@
+ const std::vector<Status>& status() { return g_status; }
+ 
+ std::string content_file(const std::string& rel) {
++#ifdef PAINTSPLASH_TARGET_IOS
++    // User data packs are indexed separately; never send them into packs::init.
++    return cs_ios_content_mods::file(rel);
++#else
+     if (g_contentFiles.empty()) return "";
+     std::string key = lower(rel);
+     auto it = g_contentFiles.find(key);
+@@ -703,6 +710,7 @@
+     std::lock_guard<std::mutex> lk(mu);
+     if (logged.insert(it->first).second) LOG("[packs] game file %s from %s", rel.c_str(), it->second.c_str());
+     return it->second;
++#endif
+ }
+ const TextureOverride* texture_override(uint32_t format, uint32_t tileMode, uint32_t width, uint32_t height, uint32_t depth,
+                                         uint32_t addr) {
+@@ -746,21 +754,40 @@
+ }
+ 
+ std::string content_dir(const std::string& rel) {
++#ifdef PAINTSPLASH_TARGET_IOS
++    return cs_ios_content_mods::directory(rel);
++#else
+     if (g_contentDirs.empty()) return "";
+     auto it = g_contentDirs.find(lower(rel));
+     return it == g_contentDirs.end() ? "" : it->second;
++#endif
+ }
+ std::vector<DirEntry> content_entries(const std::string& relDir) {
++#ifdef PAINTSPLASH_TARGET_IOS
++    std::vector<DirEntry> out;
++    for (const auto& e : cs_ios_content_mods::entries(relDir)) out.push_back({e.displayName, e.host.string()});
++    return out;
++#else
+     if (g_contentEntries.empty()) return {};
+     auto it = g_contentEntries.find(lower(relDir));
+     return it == g_contentEntries.end() ? std::vector<DirEntry>{} : it->second;
++#endif
+ }
+ 
+ }  // namespace packs
+ 
+ namespace packs {
+ uint32_t cave_end() { return g_caveEnd; }
+-std::string state_key() { return g_stateKey; }
++std::string state_key() {
++#ifdef PAINTSPLASH_TARGET_IOS
++    // Savestate identity, not executable patch identity. Normal native saves
++    // retain their original path/format. A changed resource overlay must not
++    // silently restore an old runtime-content snapshot.
++    return g_stateKey + cs_ios_content_mods::activeSaveStateKey();
++#else
++    return g_stateKey;
++#endif
++}
+ 
+ std::string describe(const std::string& packDir, const std::string& selectionText, const std::string& gameDir) {
+     std::string out;

@@ -12,7 +12,7 @@ public struct TitleControlRow {
     public let controller:[InputPrompt]
     public let activePrompt:InputPrompt?
 }
-public final class TitleControlsModel {
+@MainActor public final class TitleControlsModel {
     private let input:ControlOverlay
     private var active:UInt64=0,previous:UInt64=0
     /// Additional live title-thread authorization (mailbox generation). Invoked

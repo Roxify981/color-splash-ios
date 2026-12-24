@@ -2,12 +2,12 @@ import Foundation
 import UIKit
 import GameController
 import CoreHaptics
-import AVFoundation
+@preconcurrency import AVFoundation
 
 /// Main-thread native callback consumer. No screens, network, audio recording
 /// file, generated sound or external manual browser. Microphone level is opt-in;
 /// the existing upstream Held-A accessibility path always remains available.
-final class CSIOSAccessoryDriver {
+@MainActor final class CSIOSAccessoryDriver {
     private var active=false,consent=false,requestInFlight=false
     private var micEngine:AVAudioEngine?
     private var hapticEngine:CHHapticEngine?
@@ -83,6 +83,13 @@ final class CSIOSAccessoryDriver {
         if let e=micEngine {e.inputNode.removeTap(onBus:0);e.stop();micEngine=nil}
         cs_ios_set_mic_level(0)
     }
+    nonisolated private static func consumeMicLevel(_ buffer:AVAudioPCMBuffer,_ time:AVAudioTime){
+        let n=Int(buffer.frameLength)
+        guard n>0,let channel=buffer.floatChannelData?[0] else{cs_ios_set_mic_level(0);return}
+        var sum:Float=0
+        for i in 0..<n {let v=channel[i];sum += v*v}
+        cs_ios_set_mic_level((sum / Float(n)).squareRoot())
+    }
     private func refreshMic(){
         // Neither the guest's MICOpen nor merely launching the app grants access.
         guard active,consent,cs_ios_mic_requested(),
@@ -123,13 +130,7 @@ final class CSIOSAccessoryDriver {
         guard format.sampleRate>0,format.channelCount>0 else{cs_ios_mic_consent(false);return}
         // Process transient amplitude only. No storage, speech recognition,
         // transmission, format export or playback of microphone data.
-        node.installTap(onBus:0,bufferSize:512,format:format){buffer,_ in
-            let n=Int(buffer.frameLength)
-            guard n>0,let channel=buffer.floatChannelData?[0] else{cs_ios_set_mic_level(0);return}
-            var sum:Float=0
-            for i in 0..<n {let v=channel[i];sum += v*v}
-            cs_ios_set_mic_level((sum / Float(n)).squareRoot())
-        }
+        node.installTap(onBus:0,bufferSize:512,format:format,block:Self.consumeMicLevel)
         do {try e.start();micEngine=e}
         catch {node.removeTap(onBus:0);e.stop();cs_ios_mic_consent(false)}
     }

@@ -1,4 +1,7 @@
 #include "CSControlsMailbox.h"
+#if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
+#include "CSIOSNativeTitlePage.h"
+#endif
 #include <cmath>
 #include <cstring>
 #include <deque>
@@ -18,6 +21,13 @@ struct Box {
  std::unordered_set<uint64_t> seen;
 };
 Box box;
+bool actualPage(uint64_t generation){
+#if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
+    return cs_native_title_page_active(generation,CS_NATIVE_TITLE_CONTROLS);
+#else
+    return generation!=0;
+#endif
+}
 bool valid(const CSControlsRequest &q) {
  if(!q.generation || !q.request || q.operation<CS_CM_OPEN || q.operation>CS_CM_CLOSE) return false;
  if(q.operation >= CS_CM_SET_TOUCH && q.operation <= CS_CM_CLEAR_CONTROLLER && q.action>=29)return false;
@@ -29,6 +39,7 @@ bool valid(const CSControlsRequest &q) {
 }
 extern "C" bool cs_controls_submit(const CSControlsRequest *q){
  if(!q||!valid(*q))return false;
+ if(q->operation!=CS_CM_CLOSE&&!actualPage(q->generation))return false;
  std::lock_guard<std::mutex> guard(box.mu);
  if(q->operation==CS_CM_OPEN){
    if(q->generation<=box.lastGeneration)return false;
@@ -50,12 +61,12 @@ extern "C" bool cs_controls_take(CSControlsRequest *out){
  *out=box.requests.front();box.requests.pop_front();return true;
 }
 extern "C" bool cs_controls_is_active(uint64_t g){
- std::lock_guard<std::mutex> guard(box.mu);return g!=0&&box.active==g;
+ std::lock_guard<std::mutex> guard(box.mu);return g!=0&&box.active==g&&actualPage(g);
 }
 extern "C" bool cs_controls_respond(uint64_t g,uint64_t request,uint32_t code,const char *utf8,size_t bytes){
  if(!g||!request||code>CS_CM_CAPTURED||bytes>maxPayload||(!utf8&&bytes))return false;
  std::lock_guard<std::mutex> guard(box.mu);
- if(box.active!=g||!box.seen.count(request)||box.replies.size()>=maxReplies)return false;
+ if(box.active!=g||!actualPage(g)||!box.seen.count(request)||box.replies.size()>=maxReplies)return false;
  box.replies.push_back({{g,request,code,bytes},std::string(utf8?utf8:"",bytes)});
  return true;
 }

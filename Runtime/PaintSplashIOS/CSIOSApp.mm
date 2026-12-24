@@ -8,6 +8,10 @@
 #include <SDL3/SDL_main.h>
 #include <atomic>
 #include <cstdlib>
+#include <cstdio>
+#include "CSIOSContentMods.hpp"
+#include "CSIOSModCompatibility.h"
+#include "CSIOSModCatalog.hpp"
 #include <string>
 #include <thread>
 #include "audio_out.h"
@@ -22,6 +26,10 @@
 #include "vk/vk_window.h"
 #import "CSIOSGamePadView.h"
 #import "CSIOSInputCoordinator.h"
+#include "CSIOSTitleVideoBridge.h"
+
+extern "C" bool cs_ios_scan_dropped_mods_at_boot(const char*,uint32_t);
+extern "C" void cs_ios_schedule_dropped_mods_scan(void);
 
 namespace {
 std::atomic<bool> gBootClaimed{false};
@@ -111,13 +119,33 @@ std::string gameLanguage(const std::string& releaseName) {
     if(![_gameView prepareForNativeBoot:&error]) { [self presentBootFailure:error.localizedDescription ?: @"The native GamePad window could not be initialized."];return; }
     [_gameView setSurfaceActive:!gInactive.load()];
     CSIOSGameController* owner=self; // retain controller through one-shot boot
-    pthread_detach(platform::deep_thread([owner] {
+    auto modRoot=filePath(mods);
+    auto modPrefs=filePath([support URLByAppendingPathComponent:@"ModPreferences.txt"]);
+    NSURL* videoPrefs=[support URLByAppendingPathComponent:@"VideoPrefs.plist"];
+    pthread_detach(platform::deep_thread([owner,modRoot,modPrefs,videoPrefs] {
         platform::set_thread_name("ios-boot");
         const auto rpx=gameid::game_rpx_path(config::game_dir); const auto tid=gameid::title_id(config::game_dir);
         const auto* build=gameid::by_sha256(gameid::sha256_file(rpx));
-        if(!build||!knownTitle(tid)) {
+        if(!build||!knownTitle(tid)||(build->releaseId==release::Id::CS_EUR)!=(tid==0x000500001f600b00ull)) {
             dispatch_async(dispatch_get_main_queue(),^{[owner presentBootFailure:@"The packaged game revision does not match a supported private build."];}); return;
         }
+        char titleID[17]; snprintf(titleID,sizeof titleID,"%016llx",(unsigned long long)tid);
+        std::string modError;
+        // Exact permitted RPX hash/region prevalidated by build preflight. The
+        // data-only resolver starts empty. Host scanner/preparation/UI will
+        // publish validated snapshots at a real safe resource reload boundary.
+        const unsigned revision=tid==0x000500001f600b00ull ? 0u : 16u;
+        const auto baseContent=config::game_dir+"/content";
+        if(!cs_ios_bind_content_compatibility(baseContent.c_str(),modRoot.c_str(),titleID,revision)||
+           !cs_ios_content_mods::initialize(modRoot,{titleID,revision},modError)) {
+            dispatch_async(dispatch_get_main_queue(),^{[owner presentBootFailure:@"The private content mod store could not be initialized."];}); return;
+        }
+        // Private Files scan runs synchronously on this boot worker, not UIKit.
+        // A failed or incomplete scan leaves the immutable base game usable.
+        if(cs_ios_mod_catalog::initialize(modPrefs,modRoot,{titleID,revision})) {
+            if(!cs_ios_scan_dropped_mods_at_boot(titleID,revision)) LOG("[ios] content mod scan incomplete; preserving validated baseline");
+        } else LOG("[ios] mod preferences unavailable; booting unmodified content");
+        cs_ios_mod_catalog::markGuestStarted(); // no live asset cache mutation
         const auto releaseName=std::string(release::name_of(gameid::dump_release(build->releaseId,tid)));
         const auto language=gameLanguage(releaseName);
         setenv("PAINTSPLASH_RELEASE",releaseName.c_str(),1);setenv("PAINTSPLASH_LANGUAGE",language.c_str(),1);
@@ -128,7 +156,11 @@ std::string gameLanguage(const std::string& releaseName) {
         boot_runtime(); // patched: exact prelinked RPX/patch identity, no JIT
         gfx::init();     // same worker ordering as verified upstream desktop host
         dispatch_sync(dispatch_get_main_queue(),^{
-            [owner->_gameView rendererDidStart];gNativeReady.store(true);
+            [owner->_gameView rendererDidStart];
+            auto hz=owner->_gameView.window.screen.maximumFramesPerSecond;
+            if(!CSIOSAttachTitleVideo(owner->_gameView,videoPrefs,hz>0?(unsigned)hz:60u))
+                LOG("[ios] video preference bridge unavailable");
+            gNativeReady.store(true);
             [owner setAppInactive:gInactive.load()];
         }); // UIKit never waits on this worker; no circular sync dependency
         start_game_thread(); // real guest scheduler owns all gameplay updates
@@ -140,6 +172,8 @@ std::string gameLanguage(const std::string& releaseName) {
     [_inputs setGameInputActive:!inactive&&_gameView.isGamePadReady];
     [_gameView setSurfaceActive:!inactive];
     if(gNativeReady.load()) {
+        if(inactive) {cs_native_title_page_invalidate();cs_title_video_invalidate();}
+        else {auto hz=_gameView.window.screen.maximumFramesPerSecond;cs_title_video_screen_changed(hz>0?(unsigned)hz:60u);cs_ios_schedule_dropped_mods_scan();}
         ss::set_pause(ss::kPauseBackground,inactive);
         // Existing SDL output pause/resume retains actual supplied media only.
         // No new audio generation or separate user-facing settings.

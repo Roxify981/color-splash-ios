@@ -8,11 +8,17 @@ string(TOLOWER "${CMAKE_OSX_SYSROOT}" _cs_sdk)
 if(NOT _cs_sdk MATCHES "iphoneos")
     message(FATAL_ERROR "A simulator or macOS target is not a distributable IPA.")
 endif()
-foreach(_arg IN ITEMS CS_SUPPORT_DIR CS_AOT_ARCHIVE CS_MOLTENVK_XCFRAMEWORK CS_IOS_DEPENDENCIES_CMAKE CS_IOS_INFO_PLIST CS_IOS_GAME_ROOT)
+foreach(_arg IN ITEMS CS_SUPPORT_DIR CS_AOT_ARCHIVE CS_MOLTENVK_XCFRAMEWORK CS_IOS_DEPENDENCIES_CMAKE CS_IOS_INFO_PLIST CS_IOS_GAME_ROOT CS_IOS_ASSET_CATALOG)
     if(NOT DEFINED ${_arg} OR NOT IS_ABSOLUTE "${${_arg}}" OR NOT EXISTS "${${_arg}}")
         message(FATAL_ERROR "Provide absolute local ${_arg}; the actual target cannot be configured without every required input.")
     endif()
 endforeach()
+if(NOT IS_DIRECTORY "${CS_IOS_ASSET_CATALOG}/AppIcon.appiconset" OR NOT EXISTS "${CS_IOS_ASSET_CATALOG}/AppIcon.appiconset/Contents.json")
+    message(FATAL_ERROR "Provide the actual user-supplied icon in a private Assets.xcassets/AppIcon.appiconset catalog.")
+endif()
+if(NOT DEFINED CMAKE_XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER OR NOT CMAKE_XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER)
+    message(FATAL_ERROR "Provide the actual provisioning bundle identifier for normal iOS signing.")
+endif()
 if(NOT IS_DIRECTORY "${CS_IOS_GAME_ROOT}/content" OR NOT EXISTS "${CS_IOS_GAME_ROOT}/code/main.rpx" OR NOT IS_DIRECTORY "${CS_IOS_GAME_ROOT}/meta")
     message(FATAL_ERROR "Provide the complete matching privately supplied extracted game root. Do not fetch/replace title data.")
 endif()
@@ -23,6 +29,12 @@ if(DEFINED CS_IOS_FIXED_PATCH_ROOT)
 endif()
 if(NOT EXISTS "${CMAKE_SOURCE_DIR}/runtime/src/recomp/cs_ios_static_loader.cpp")
     message(FATAL_ERROR "Apply audited static AOT loader adaptation first; runtime compiler is not a fallback.")
+endif()
+# Native mod index is linked only through the verified content-only patch.
+file(READ "${CMAKE_SOURCE_DIR}/runtime/src/packs.cpp" _cs_packs_source)
+file(READ "${CMAKE_SOURCE_DIR}/runtime/src/hle/fs.cpp" _cs_filesystem_source)
+if(NOT _cs_packs_source MATCHES "cs_ios_content_mods::file" OR NOT _cs_filesystem_source MATCHES "cs_ios_content_mods::writableGuestPath")
+    message(FATAL_ERROR "Apply the verified iOS content-only mount patch before configuring the game target.")
 endif()
 if(NOT CS_IOS_FRONTEND_SOURCES AND NOT CS_IOS_ADAPTER_TARGETS)
     message(FATAL_ERROR "Provide real title-specific iOS adapters, including native window/input/callback implementations and actual guest settings integration; no placeholder app target.")
@@ -73,7 +85,10 @@ set(_cs_support "${CS_SUPPORT_DIR}/Runtime/PaintSplashIOS")
 add_executable(paintsplash MACOSX_BUNDLE ${RUNTIME_SOURCES} ${GX2_SOURCES} ${CS_IOS_VK_SOURCES}
     runtime/src/audio_out_sdl.cpp runtime/src/audio_queue.cpp runtime/src/desktop/movie_decoder.cpp
     runtime/src/recomp/program.cpp runtime/src/recomp/decode.cpp runtime/src/recomp/cs_ios_static_loader.cpp
-    "${CS_IOS_VOLK_SOURCE}" ${SPV_INCS} "${_cs_support}/CSIOSApp.mm" ${CS_IOS_FRONTEND_SOURCES})
+    "${CS_IOS_VOLK_SOURCE}" ${SPV_INCS} "${_cs_support}/CSIOSApp.mm" "${_cs_support}/CSIOSTitleVideoBridge.mm" "${_cs_support}/CSIOSNativeTitlePage.cpp" "${CS_SUPPORT_DIR}/Runtime/Mods/CSIOSContentMods.cpp" "${CS_SUPPORT_DIR}/Runtime/Mods/CSIOSModCompatibility.cpp" "${CS_SUPPORT_DIR}/Runtime/Mods/CSIOSModCatalog.cpp" ${CS_IOS_FRONTEND_SOURCES})
+# Resource source is the private actual icon catalog, not an image placeholder.
+set_source_files_properties("${CS_IOS_ASSET_CATALOG}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources XCODE_EXPLICIT_FILE_TYPE folder.assetcatalog)
+target_sources(paintsplash PRIVATE "${CS_IOS_ASSET_CATALOG}")
 add_dependencies(paintsplash paintsplash_build_info)
 set_target_properties(paintsplash PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST "${CS_IOS_INFO_PLIST}"
@@ -81,6 +96,8 @@ set_target_properties(paintsplash PROPERTIES
     OBJCXX_STANDARD_REQUIRED TRUE
     XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+    XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME AppIcon
+    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${CMAKE_XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER}"
     XCODE_ATTRIBUTE_LD_RUNPATH_SEARCH_PATHS "@executable_path/Frameworks"
     XCODE_ATTRIBUTE_LD_GENERATE_MAP_FILE YES
     XCODE_EMBED_FRAMEWORKS "${_cs_mvfw}"
@@ -90,7 +107,7 @@ if(DEFINED CS_IOS_SWIFT_BRIDGING_HEADER)
     set_target_properties(paintsplash PROPERTIES XCODE_ATTRIBUTE_SWIFT_OBJC_BRIDGING_HEADER "${CS_IOS_SWIFT_BRIDGING_HEADER}" XCODE_ATTRIBUTE_SWIFT_VERSION 5.0)
 endif()
 target_include_directories(paintsplash PRIVATE runtime/include runtime/src runtime/src/vk runtime/src/gx2
-    "${_cs_support}" "${CS_SUPPORT_DIR}/PaintSplashDisplay" "${CS_SUPPORT_DIR}/PaintSplashDisplay/iOS"
+    "${_cs_support}" "${CS_SUPPORT_DIR}/Runtime/Mods" "${CS_SUPPORT_DIR}/PaintSplashDisplay" "${CS_SUPPORT_DIR}/PaintSplashDisplay/iOS"
     "${CS_SUPPORT_DIR}/ControlsBridge" "${CS_SUPPORT_DIR}/ControlsNative" "${CS_SUPPORT_DIR}/Pointer" "${CS_SUPPORT_DIR}/Resolution"
     "${CS_SUPPORT_DIR}/Timing/PaintSplashAdaptation" "${CS_SUPPORT_DIR}/Timing/TitleMenuBridge" "${CMAKE_BINARY_DIR}/shaders"
     "${CS_IOS_VOLK_INCLUDE}" "${CS_IOS_VULKAN_INCLUDE}" "${CS_IOS_VMA_INCLUDE}" "${CS_IOS_GLSLANG_INCLUDE}" "${CS_IOS_ARCHIVE_INCLUDE}" "${CS_IOS_FFMPEG_INCLUDE}")
