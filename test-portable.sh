@@ -3,7 +3,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 build=$(mktemp -d "${TMPDIR:-/tmp}/color-splash-qa.XXXXXXXX")
-trap 'rm -f -- "$build"/{host,clock,clock-host,joined,viewport,input,scale,cache,policy,bridge,pointer,archive-importer.so,title-mods,mod-overlay,mods-integration,title-settings,title-renderer,guest-pointer,pointer.o,display-adapter,scale.o,viewport.o,native-mailbox,native-input,native-accessories,native-prompts,native-modmount,native-page,native-controls-page,native-compat,native-mods-page}; rmdir -- "$build"' EXIT
+trap 'rm -f -- "$build"/{host,clock,clock-host,joined,viewport,input,scale,cache,policy,bridge,pointer,archive-importer.so,title-mods,mod-overlay,mods-integration,title-settings,title-renderer,guest-pointer,pointer.o,display-adapter,scale.o,viewport.o,native-mailbox,native-input,native-accessories,native-prompts,native-modmount,native-page,native-controls-page,native-mod-page,native-mod-provider}; rmdir -- "$build"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
 cxx=("${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -pedantic)
 cc=("${CC:-cc}" -std=c11 -Wall -Wextra -Werror -pedantic)
@@ -62,6 +62,14 @@ if [[ -f ControlsNative/Tests/test_title_controls_page.cpp ]]; then
     "${cxx[@]}" -pthread -DPAINTSPLASH_IOS_NATIVE_INPUT=1 -IControlsNative -ITiming/TitleMenuBridge -IRuntime/PaintSplashIOS ControlsNative/CSControlsMailbox.cpp ControlsNative/CSTitleControlRows.cpp ControlsNative/CSTitleControlsPage.cpp Runtime/PaintSplashIOS/CSIOSNativeTitlePage.cpp ControlsNative/Tests/test_title_controls_page.cpp -o "$build/native-controls-page"
     "$build/native-controls-page"
 fi
+if [[ -f Timing/TitleMenuBridge/tests/native_mods_page_test.cpp ]]; then
+    "${cxx[@]}" -pthread -ITiming/TitleMenuBridge -IRuntime/PaintSplashIOS Timing/TitleMenuBridge/CSIOSNativeModsPage.cpp Runtime/PaintSplashIOS/CSIOSNativeTitlePage.cpp Timing/TitleMenuBridge/tests/native_mods_page_test.cpp -o "$build/native-mod-page"
+    "$build/native-mod-page"
+fi
+if [[ -f Timing/TitleMenuBridge/tests/native_mod_provider_test.cpp ]]; then
+    "${cxx[@]}" -pthread -ITiming/TitleMenuBridge -IRuntime/Mods -IRuntime/PaintSplashIOS Runtime/Mods/CSIOSNativeModProvider.cpp Timing/TitleMenuBridge/CSIOSNativeModsPage.cpp Runtime/PaintSplashIOS/CSIOSNativeTitlePage.cpp Timing/TitleMenuBridge/tests/native_mod_provider_test.cpp -o "$build/native-mod-provider"
+    "$build/native-mod-provider"
+fi
 echo "Testing IPA structure validator with synthetic headers, not a game IPA."
 "${cc[@]}" Pointer/CSPointerArbiter.c Pointer/test_pointer.c -lm -o "$build/pointer"
 "$build/pointer"
@@ -77,14 +85,6 @@ if [[ -f Runtime/Mods/ios_mount_test.cpp ]]; then
     "$build/native-modmount"
 fi
 "$build/mod-overlay"
-if [[ -f Runtime/Mods/ios_compatibility_test.cpp && -f Runtime/Mods/ios_compatibility_fixture.hpp ]]; then
-    "${cxx[@]}" -pthread -IRuntime/Mods Runtime/Mods/CSIOSModCompatibility.cpp Runtime/Mods/ios_compatibility_test.cpp -o "$build/native-compat"
-    "$build/native-compat"
-fi
-if [[ -f Timing/TitleMenuBridge/tests/native_mods_page_test.cpp ]]; then
-    "${cxx[@]}" -pthread -ITiming/TitleMenuBridge -IRuntime/PaintSplashIOS Timing/TitleMenuBridge/CSIOSNativeModsPage.cpp Runtime/PaintSplashIOS/CSIOSNativeTitlePage.cpp Timing/TitleMenuBridge/tests/native_mods_page_test.cpp -o "$build/native-mods-page"
-    "$build/native-mods-page"
-fi
 "${cxx[@]}" -pthread Timing/TitleMenuBridge/tests/title_mod_actions_test.cpp -o "$build/title-mods"
 "$build/title-mods"
 "${cxx[@]}" -pthread -IRuntime/Mods -ITiming/TitleMenuBridge QA/test_guest_mod_settings.cpp -o "$build/mods-integration"

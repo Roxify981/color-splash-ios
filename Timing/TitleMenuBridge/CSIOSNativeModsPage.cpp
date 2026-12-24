@@ -119,7 +119,7 @@ bool NativeModsPageController::presentation(uint64_t token,CSDialogPresentation&
         if(row){auto info=actions_.catalogStatus(row->id);put(out.detail,std::string(statusText(info,row->discovered))+": "+row->name);}
         else {auto last=actions_.lastResult();auto label=lastText(last.completion);put(out.detail,*label?std::string(label):(rows?"Drop packs in Files":"Catalog unavailable"));}
         // Explicit import opens the real Files picker via the app backend.
-        offer(CS_DIALOG_PRIMARY0,Choice::importFiles,"Import");
+        offer(CS_DIALOG_PRIMARY0,Choice::importFiles,"Import",catalog_.canImportFiles());
         offer(CS_DIALOG_PRIMARY1,Choice::manage,"Manage",row!=nullptr);
         // A refresh only asks for current cached catalog; scanning is a host safe-point policy.
         offer(CS_DIALOG_PRIMARY2,Choice::refresh,"Refresh list",rows!=nullptr);
@@ -130,13 +130,17 @@ bool NativeModsPageController::presentation(uint64_t token,CSDialogPresentation&
     if(!row)return false;
     const auto info=actions_.catalogStatus(row->id);
     put(out.header,row->name);put(out.detail,statusText(info,row->discovered));
-    if(row->discovered){offer(CS_DIALOG_PRIMARY0,Choice::importDrop,"Import pack");return true;}
+    if(row->discovered){
+        offer(CS_DIALOG_PRIMARY0,Choice::importDrop,"Import pack",catalog_.canImportDiscovered(row->id));
+        offer(CS_DIALOG_PRIMARY1,Choice::disable,"Disable",info.preference!=ModPreference::userDisabled&&(info.compatibility!=ModCompatibility::missing||info.enabled||info.pendingOverlayChange));
+        return true;
+    }
     const bool mayDisable=info.enabled||info.pendingOverlayChange||info.preference!=ModPreference::userDisabled;
     if(info.compatibility==ModCompatibility::needsConversion&&!info.enabled&&!info.pendingOverlayChange){
-        offer(CS_DIALOG_PRIMARY0,Choice::convert,"Convert once");
+        offer(CS_DIALOG_PRIMARY0,Choice::convert,"Convert once",catalog_.canConvert(row->id));
         offer(CS_DIALOG_PRIMARY1,Choice::disable,"Disable",mayDisable);
     }else if(info.enabled||info.pendingOverlayChange||info.compatibility!=ModCompatibility::ready){
-        offer(CS_DIALOG_PRIMARY0,Choice::disable,"Disable",mayDisable&&info.compatibility!=ModCompatibility::missing);
+        offer(CS_DIALOG_PRIMARY0,Choice::disable,"Disable",mayDisable&&(info.compatibility!=ModCompatibility::missing||info.enabled||info.pendingOverlayChange));
     }else offer(CS_DIALOG_PRIMARY0,Choice::enable,"Enable");
     if(info.compatibility==ModCompatibility::ready&&!info.pendingOverlayChange){
         offer(CS_DIALOG_PRIMARY1,Choice::earlier,"Move earlier",row->canMoveEarlier);

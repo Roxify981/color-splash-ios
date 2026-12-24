@@ -110,7 +110,9 @@ public:
         if(!mod) return ModRequest::unavailable;
         if(action==ModAction::importDiscovered) return begin(action,mod,ModProgress::importing);
         const ModInfo info=target_.inspect(mod);
-        if(info.compatibility==ModCompatibility::missing) return ModRequest::unavailable;
+        if(info.compatibility==ModCompatibility::missing &&
+           (action!=ModAction::disable || (!info.enabled && !info.pendingOverlayChange)))
+            return ModRequest::unavailable; // known missing/queued sources may still be opted out
         if(info.pendingOverlayChange && action!=ModAction::disable) return ModRequest::busy;
         if(info.compatibility==ModCompatibility::incompatible && action!=ModAction::disable)
             return ModRequest::unavailable;

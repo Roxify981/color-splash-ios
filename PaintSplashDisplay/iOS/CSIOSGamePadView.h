@@ -1,14 +1,11 @@
 #pragma once
 #import <UIKit/UIKit.h>
-NS_ASSUME_NONNULL_BEGIN
+#include "CSRenderScale.h" // declares its own C linkage for Objective-C++
 #ifdef __cplusplus
 namespace csios { struct TitleVideoConfiguration; }
-extern "C" {
 #endif
-#include "CSRenderScale.h"
-#ifdef __cplusplus
-}
-#endif
+
+NS_ASSUME_NONNULL_BEGIN
 @interface CSIOSGamePadView : UIView
 @property(nonatomic,copy,nullable) void (^onDirectStylusActive)(void);
 @property(nonatomic,copy,nullable) void (^onGamePadReadyChanged)(BOOL ready);

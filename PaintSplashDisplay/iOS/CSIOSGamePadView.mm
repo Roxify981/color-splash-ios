@@ -7,6 +7,9 @@
 #include "CSPaintSplashTitleRenderer.hpp"
 #include "game_state.h"
 #include "vk/vk_window.h"
+#if defined(CS_IOS_RENDER_TELEMETRY)
+#include "CSIOSRenderTelemetry.h"
+#endif
 #include <cmath>
 #include <algorithm>
 #include <limits>
@@ -36,6 +39,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     CSScaleObservation _lastObservation;
     uint32_t _drawableW,_drawableH,_screenHz;
     double _contentAspect;
+    double _lastBudgetSample,_lastFullObservation;
     BOOL _prepared,_rendererStarted,_surfaceActive,_gamePadReady;
     BOOL _bridgeLayoutInFlight,_layoutDirty,_geometryDirty,_confirmedMode,_lastRequestedMode;
     uint64_t _geometryGeneration;
@@ -160,7 +164,34 @@ CSThermal thermal(NSProcessInfoThermalState t){
     }
     [self syncReady];
     [self flushLayout];
+#if defined(CS_IOS_RENDER_TELEMETRY)
+    [self pollResourceBudget];
+#endif
 }
+#if defined(CS_IOS_RENDER_TELEMETRY)
+- (void)pollResourceBudget {
+    if(!_gamePadReady||!_surfaceActive)return;
+    const double t=CACurrentMediaTime();
+    const double elapsed=_lastBudgetSample>0?t-_lastBudgetSample:1;
+    if(elapsed<1||(_lastFullObservation>0&&t-_lastFullObservation<2.5))return;
+    _lastBudgetSample=t;
+    CSIOSRenderBudget budget{};
+    cs_ios_render_budget_read(&budget);
+    CSScaleObservation observation{};
+    observation.logicalW=kLogicalWidth;observation.logicalH=kLogicalHeight;
+    if(budget.fresh){
+        observation.maxTextureDimension=budget.maxTextureDimension;
+        observation.bytesForOneXTargets=budget.conservativeOneXBytes;
+        observation.extraGPUBytesBudget=budget.extraGPUBytesBudget;
+    }
+    observation.loading=(game_state::now()&game_state::kFading)!=0;
+    // Actual allocation and OS headroom only: this is never passed off as
+    // measured GPU busy or displayed cadence. Manual quality can use safety
+    // limits; Auto keeps conservative baseline absent full renderer metrics.
+    observation.statsValid=false;
+    [self observeRenderScale:observation elapsed:elapsed];
+}
+#endif
 - (void)flushLayout{
     if(!_prepared||!_rendererStarted||!_surfaceActive||_bridgeLayoutInFlight||
        (!_layoutDirty&&!_geometryDirty))return;
@@ -289,6 +320,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     dispatch_async(dispatch_get_main_queue(),^{
         if(!self->_rendererStarted)return;
         auto sample=captured;
+        if(sample.statsValid)self->_lastFullObservation=CACurrentMediaTime();
         CGRect area=[self contentRect];
         if(!CGRectIsNull(area)&&self.bounds.size.width>0&&self.bounds.size.height>0){
             sample.visibleW=(uint32_t)std::floor(area.size.width/self.bounds.size.width*self->_drawableW);
@@ -305,7 +337,11 @@ CSThermal thermal(NSProcessInfoThermalState t){
         dispatch_async(self->_bridge,^{
             self->_lastObservation=measured;
             csios::PaintSplashTitleRenderer target(self->_scale,*self->_display);
+#if defined(CS_IOS_RENDER_TELEMETRY)
+            cs_ios_render_budget_set_policy_scale(target.updateScale(measured,seconds));
+#else
             target.updateScale(measured,seconds);
+#endif
         });
     });
 }
@@ -316,7 +352,11 @@ CSThermal thermal(NSProcessInfoThermalState t){
         dispatch_async(self->_bridge,^{
             auto urgent=self->_lastObservation;urgent.memoryWarning=true;
             csios::PaintSplashTitleRenderer target(self->_scale,*self->_display);
+#if defined(CS_IOS_RENDER_TELEMETRY)
+            cs_ios_render_budget_set_policy_scale(target.updateScale(urgent,0));
+#else
             target.updateScale(urgent,0);
+#endif
         });
     });
 }
@@ -328,7 +368,11 @@ CSThermal thermal(NSProcessInfoThermalState t){
         dispatch_async(self->_bridge,^{
             auto urgent=self->_lastObservation;urgent.thermal=t;
             csios::PaintSplashTitleRenderer target(self->_scale,*self->_display);
+#if defined(CS_IOS_RENDER_TELEMETRY)
+            cs_ios_render_budget_set_policy_scale(target.updateScale(urgent,0));
+#else
             target.updateScale(urgent,0);
+#endif
         });
     });
 }

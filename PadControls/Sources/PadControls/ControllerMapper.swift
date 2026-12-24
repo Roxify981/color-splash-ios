@@ -36,7 +36,7 @@ public struct ControllerDeviceSummary: Equatable {
         var value:()->Float
     }
     private final class Device {
-        let sessionID=UUID()
+        let sessionID:UUID
         let controller:GCController
         let type:String
         let sources:[Source]
@@ -44,18 +44,19 @@ public struct ControllerDeviceSummary: Equatable {
         var blocked=Set<String>()
         var mask:UInt32=0
         var axes=PadAxes()
-        init(_ c:GCController,type:String,sources:[Source]) {
-            controller=c;self.type=type;self.sources=sources
+        init(_ c:GCController,type:String,sources:[Source],sessionID:UUID) {
+            controller=c;self.type=type;self.sources=sources;self.sessionID=sessionID
         }
     }
     private var devices=[ObjectIdentifier:Device]()
     private var order=[ObjectIdentifier]()
     private var map=[String:[Binding]]()
     private var activeDevice:ObjectIdentifier?
-    private var capture:(action:PadAction,append:Bool,authorize:()->Bool,done:(InputPrompt)->Void)?
+    private var capture:(action:PadAction,append:Bool,target:ObjectIdentifier?,authorize:()->Bool,done:(InputPrompt)->Void)?
     var onMask:((UInt32)->Void)?
     var onAxes:((PadAxes)->Void)?
     var onDisconnect:(()->Void)?
+    var onCaptureCancelled:(()->Void)?
     var onActivity:(()->Void)?
     var onDevices:(()->Void)?
     var enabled=true
@@ -67,8 +68,13 @@ public struct ControllerDeviceSummary: Equatable {
         let nc=NotificationCenter.default
         nc.addObserver(self,selector:#selector(joined(_:)),name:.GCControllerDidConnect,object:nil)
         nc.addObserver(self,selector:#selector(left(_:)),name:.GCControllerDidDisconnect,object:nil)
-        customizationToken=nc.addObserver(forName:.GCControllerUserCustomizationsDidChange,object:nil,queue:.main){[weak self] note in
-            MainActor.assumeIsolated { self?.systemRemapped(note) }
+        // Apple introduced this notification in iOS/iPadOS 16. The
+        // deployment target is 15; older systems still support profile events
+        // and persisted in-game remaps via the regular controller APIs.
+        if #available(iOS 16.0, *) {
+            customizationToken=nc.addObserver(forName:.GCControllerUserCustomizationsDidChange,object:nil,queue:.main){[weak self] note in
+                MainActor.assumeIsolated { self?.systemRemapped(note) }
+            }
         }
         for c in GCController.controllers() {attach(c)}
     }
@@ -84,9 +90,18 @@ public struct ControllerDeviceSummary: Equatable {
             ControllerDeviceSummary(sessionID:d.sessionID,name:d.controller.vendorName ?? d.controller.productCategory,model:d.controller.productCategory)
         }}
     }
+    private func deviceID(for session:UUID)->ObjectIdentifier? {
+        order.first(where:{devices[$0]?.sessionID==session})
+    }
     func selectController(_ session:UUID)->Bool {
-        guard let id=order.first(where:{devices[$0]?.sessionID==session}) else{return false}
+        guard let id=deviceID(for:session) else{return false}
         activeDevice=id;return true
+    }
+    private func resolvedDevice(_ session:UUID?)->ObjectIdentifier? {
+        // A stale explicit edit target must not silently fall back to some
+        // other controller. Nil is reserved for last-active gameplay lookup.
+        if let session=session {return deviceID(for:session)}
+        return activeDevice ?? order.first
     }
     private func storeBindings() { if let d=try? JSONEncoder().encode(map) {UserDefaults.standard.set(d,forKey:store)} }
     private static func makeSource(_ name:String,_ e:GCControllerElement,_ type:String,token:String, value:@escaping()->Float)->Source {
@@ -158,24 +173,33 @@ public struct ControllerDeviceSummary: Equatable {
     @objc private func joined(_ n:Notification) {if let c=n.object as? GCController {attach(c)}}
     @objc private func left(_ n:Notification) {
         guard let c=n.object as? GCController else {return};let id=ObjectIdentifier(c)
+        guard devices[id] != nil else{return}
+        let cancels=capture.map { $0.target==id || ($0.target==nil && devices.count==1) } ?? false
+        if cancels {capture=nil}
         devices.removeValue(forKey:id);order.removeAll{$0==id}
         c.physicalInputProfile.valueDidChangeHandler=nil
         if activeDevice==id {activeDevice=order.first}
         emit();onDisconnect?();onDevices?()
+        if cancels {onCaptureCancelled?()}
     }
     private func systemRemapped(_ n:Notification){
-        // Re-read actual symbols/names from the system, even after changes in iOS Settings.
-        // Framework notification object may differ by OS revision, so refresh all live pads.
-        let cs=order.compactMap{devices[$0]?.controller}
-        for c in cs {
-            let id=ObjectIdentifier(c);devices.removeValue(forKey:id);order.removeAll{$0==id};attach(c)
+        // Apple sends the adjusted GCController as the notification object.
+        // Refresh its actual symbols/names, retaining the edit session UUID
+        // and deterministic connection order; no synthetic disconnect/reconnect.
+        let changed=(n.object as? GCController).map(ObjectIdentifier.init)
+        let previousOrder=order
+        for id in previousOrder where changed==nil || changed==id {
+            guard let prior=devices[id] else{continue}
+            devices.removeValue(forKey:id);order.removeAll{$0==id}
+            attach(prior.controller,sessionID:prior.sessionID,notify:false)
         }
+        order=previousOrder.filter{devices[$0] != nil}
         emit();onDevices?()
     }
-    private func attach(_ c:GCController) {
+    private func attach(_ c:GCController,sessionID:UUID=UUID(),notify:Bool=true) {
         let id=ObjectIdentifier(c);guard devices[id]==nil else{return}
         let sources=Self.discover(c),type=c.productCategory+"|"+(c.vendorName ?? "")+"|"+sources.map{$0.token}.joined(separator:";")
-        let d=Device(c,type:type,sources:sources);devices[id]=d;order.append(id)
+        let d=Device(c,type:type,sources:sources,sessionID:sessionID);devices[id]=d;order.append(id)
         if activeDevice==nil {activeDevice=id}
         if map[type]==nil {map[type]=Self.usual(sources)}
         c.handlerQueue=DispatchQueue.main
@@ -186,7 +210,7 @@ public struct ControllerDeviceSummary: Equatable {
             // Synchronous handling preserves real press/release edges.
             MainActor.assumeIsolated { if let c=c { self?.changed(c) } }
         }
-        emit();onDevices?()
+        if notify {emit();onDevices?()}
     }
     func reset() {
         for d in devices.values {d.mask=0;d.axes=PadAxes();d.blocked.formUnion(d.sources.filter{$0.value()>0.15}.map{$0.token})}
@@ -200,7 +224,7 @@ public struct ControllerDeviceSummary: Equatable {
         let rising=now.subtracting(previous)
         // Capture only a newly pressed real event. Preserve user-added binding order;
         // if multiple aliases rise together, favor buttons, then d-pad, then raw axes.
-        if let cap=capture,let source=d.sources.first(where:{rising.contains($0.token)}) {
+        if let cap=capture,(cap.target==nil || cap.target==id),let source=d.sources.first(where:{rising.contains($0.token)}) {
             guard cap.authorize() else {capture=nil;reset();return}
             var bs=map[d.type] ?? []
             if !cap.append {bs.removeAll{$0.action==cap.action.rawValue}}
@@ -238,16 +262,20 @@ public struct ControllerDeviceSummary: Equatable {
         }
         onAxes?(merged)
     }
-    func beginCapture(_ action:PadAction,append:Bool,authorize:@escaping()->Bool,done:@escaping(InputPrompt)->Void) {
-        capture=(action,append,authorize,done);reset()
+    @discardableResult func beginCapture(_ action:PadAction,append:Bool,session:UUID?=nil,
+        authorize:@escaping()->Bool,done:@escaping(InputPrompt)->Void)->Bool {
+        guard !devices.isEmpty else{return false}
+        let target=session.flatMap{deviceID(for:$0)}
+        guard session==nil || target != nil else{return false}
+        capture=(action,append,target,authorize,done);reset();return true
     }
     func cancelCapture(){capture=nil}
-    func clear(_ action:PadAction) {
-        guard let id=activeDevice ?? order.first,let d=devices[id] else{return}
-        map[d.type]?.removeAll{$0.action==action.rawValue};storeBindings();reset();onActivity?()
+    @discardableResult func clear(_ action:PadAction,session:UUID?=nil)->Bool {
+        guard let id=resolvedDevice(session),let d=devices[id] else{return false}
+        map[d.type]?.removeAll{$0.action==action.rawValue};storeBindings();reset();onActivity?();return true
     }
-    func prompts(for action:PadAction)->[InputPrompt] {
-        guard let id=activeDevice ?? order.first,let d=devices[id] else{return []}
+    func prompts(for action:PadAction,session:UUID?=nil)->[InputPrompt] {
+        guard let id=resolvedDevice(session),let d=devices[id] else{return []}
         return (map[d.type] ?? []).filter{$0.action==action.rawValue}.compactMap { b in d.sources.first{$0.token==b.token}?.prompt }
     }
 }

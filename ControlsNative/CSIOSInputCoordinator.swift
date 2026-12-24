@@ -14,6 +14,8 @@ public final class CSIOSInputCoordinator:NSObject {
     @objc public var onManualRequest:((String)->Void)? {didSet {accessories.manualRequest=onManualRequest}}
     private var active=false,stopped=false
     private var lastHeartbeat:CFTimeInterval?
+    private var lastPublishedSource:UInt32?
+    private var lastPublishedPrompts:[PadAction:InputPrompt]=[:]
     private var capture:(generation:UInt64,request:UInt64,action:PadAction)?
     @objc(initWithGameView:)
     public init(gameView:UIView){
@@ -50,7 +52,9 @@ public final class CSIOSInputCoordinator:NSObject {
             settings.invalidatePage();capture=nil;overlay.setGameplayInputEnabled(false)
             _=overlay.resignFirstResponder()
         } else {
-            cs_ps_input_enable(true);overlay.setGameplayInputEnabled(true)
+            cs_ps_input_enable(true)
+            overlay.setTitleDialogVisible(cs_native_title_dialog_visible())
+            overlay.setGameplayInputEnabled(true)
             if overlay.window != nil {_=overlay.becomeFirstResponder()}
             publishPrompts()
         }
@@ -60,6 +64,7 @@ public final class CSIOSInputCoordinator:NSObject {
         guard !stopped,active else{return}
         let dt=timestamp.isFinite ? max(0,min(0.1,timestamp-(lastHeartbeat ?? timestamp))) : 0
         if timestamp.isFinite {lastHeartbeat=timestamp}
+        overlay.setTitleDialogVisible(cs_native_title_dialog_visible())
         cs_ps_input_heartbeat(dt)
         accessories.heartbeat(controller:overlay.promptInput == .controller ? overlay.activeHardwareController : nil)
         if overlay.window != nil && !overlay.isFirstResponder {_=overlay.becomeFirstResponder()}
@@ -79,13 +84,15 @@ public final class CSIOSInputCoordinator:NSObject {
     private func publishPrompts(){
         let source:UInt32
         switch overlay.promptInput {case .touch:source=0;case .keyboard:source=1;case .controller:source=2}
+        let prompts=overlay.resolvedPrompts
+        if lastPublishedSource==source && lastPublishedPrompts==prompts {return}
         let marks=overlay.battleMarkNames
-        _=marks.withCString{cs_ps_input_publish_marks(source,$0,marks.utf8.count)}
+        let marksOK=marks.withCString{cs_ps_input_publish_marks(source,$0,marks.utf8.count)}
         // Atomic publication for actual title-rendered tutorials outside any
         // settings page. A reader never sees a mix of old and new action labels.
         let tx=cs_title_prompts_begin(source)
         guard tx != 0 else{return}
-        for (action,prompt) in overlay.resolvedPrompts {
+        for (action,prompt) in prompts {
             let symbol=prompt.symbolName ?? ""
             let ok=prompt.text.withCString { text in
                 prompt.titleMark.withCString { title in
@@ -97,7 +104,9 @@ public final class CSIOSInputCoordinator:NSObject {
             }
             if !ok {cs_title_prompts_abort(tx);return}
         }
-        if !cs_title_prompts_commit(tx) {cs_title_prompts_abort(tx)}
+        if cs_title_prompts_commit(tx) {
+            if marksOK {lastPublishedSource=source;lastPublishedPrompts=prompts}
+        } else {cs_title_prompts_abort(tx)}
     }
     private func payload(_ prompt:InputPrompt)->[String:Any]{
         ["text":prompt.text,"symbol":prompt.symbolName as Any? ?? NSNull(),"titleMark":prompt.titleMark]

@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cerrno>
 #include <fcntl.h>
+#include <stdlib.h>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -34,10 +36,10 @@ struct Catalog {
     std::map<std::string,ModId> ids;
     std::map<std::string,ModPack> liveBySource;
     ModId nextID=0;
-    std::shared_ptr<const Snapshot> snapshot;
 };
 std::mutex mu;
 std::unique_ptr<Catalog> catalog;
+std::shared_ptr<const Snapshot> publishedCatalog;
 constexpr size_t maxRows=32,maxPersistent=4096;
 bool validSource(const std::string& id){return id.rfind("source-",0)==0&&modHex(id.substr(7),48);}
 bool validPack(const std::string& id){return id.rfind("pack-",0)==0&&modHex(id.substr(5),48);}
@@ -122,7 +124,7 @@ void publishCatalog(Catalog& c){
     std::vector<size_t> ready;
     for(size_t i=0;i<next->lowToHigh.size();++i)if(next->lowToHigh[i].info.compatibility==ModCompatibility::ready)ready.push_back(i);
     for(size_t j=0;j<ready.size();++j){auto& r=next->lowToHigh[ready[j]];r.canMoveEarlier=j!=0;r.canMoveLater=j+1<ready.size();}
-    c.snapshot=std::move(next);
+    std::atomic_store(&publishedCatalog,std::shared_ptr<const Snapshot>(std::move(next)));
 }
 bool publishBeforeBoot(Catalog& c){
     if(c.started)return true;
@@ -145,21 +147,26 @@ bool initialize(const std::string& prefPath,const std::string& packRoot,const Mo
     }catch(...){return false;}
 }
 void markGuestStarted() noexcept{try{std::lock_guard<std::mutex> lock(mu);if(catalog)catalog->started=true;}catch(...){}}
-std::shared_ptr<const Snapshot> snapshot() noexcept{try{std::lock_guard<std::mutex> l(mu);return catalog?catalog->snapshot:nullptr;}catch(...){return nullptr;}}
+std::shared_ptr<const Snapshot> snapshot() noexcept{return std::atomic_load(&publishedCatalog);}
 ModInfo inspect(ModId id) noexcept{auto s=snapshot();if(s)for(const auto& row:s->lowToHigh)if(row.id==id)return row.info;return {};}
 bool change(ModId id,ModAction action) noexcept{
     try{
         std::lock_guard<std::mutex> l(mu);if(!catalog||!id)return false;auto& c=*catalog;
         auto i=std::find_if(c.items.begin(),c.items.end(),[&](const Item& x){return x.id==id;});
-        if(i==c.items.end())return false;
-        const auto source=i->source.sourceID;auto prefs=c.prefs;
+        std::string source;
+        if(i==c.items.end()){
+            if(action!=ModAction::disable)return false;
+            for(const auto& entry:c.liveBySource){auto found=c.ids.find(entry.first);if(found!=c.ids.end()&&found->second==id){source=entry.first;break;}}
+            if(source.empty())return false;
+        }else source=i->source.sourceID;
+        auto prefs=c.prefs;
         if(action==ModAction::enable||action==ModAction::disable){
-            if(action==ModAction::enable&&i->source.status!=PreparedSourceStatus::readyCompatible)return false;
+            if(action==ModAction::enable&&(i==c.items.end()||i->source.status!=PreparedSourceStatus::readyCompatible))return false;
             auto& off=prefs.disabledSourceIDs;auto at=std::find(off.begin(),off.end(),source);
             if(action==ModAction::enable&&at!=off.end())off.erase(at);
             if(action==ModAction::disable&&at==off.end()){if(off.size()>=maxPersistent)return false;off.push_back(source);}
         }else if(action==ModAction::moveEarlier||action==ModAction::moveLater){
-            if(i->source.status!=PreparedSourceStatus::readyCompatible)return false;
+            if(i==c.items.end()||i->source.status!=PreparedSourceStatus::readyCompatible)return false;
             std::vector<std::string> current;
             for(const auto& item:c.items)if(item.source.status==PreparedSourceStatus::readyCompatible)current.push_back(item.source.sourceID);
             auto at=std::find(current.begin(),current.end(),source);if(at==current.end())return false;
@@ -217,4 +224,13 @@ extern "C" bool cs_ios_mod_finish_scan(uint64_t scan,bool complete){
 extern "C" bool cs_ios_mod_opted_out(const char* id){
     using namespace cs_ios_mod_catalog;
     try{std::lock_guard<std::mutex> l(mu);return !catalog||!id||!validSource(id)||contains(catalog->prefs.disabledSourceIDs,id);}catch(...){return true;}
+}
+
+extern "C" bool cs_ios_mod_source_ready(const char* id){
+    using namespace cs_ios_mod_catalog;
+    try{if(!id||!validSource(id))return false;auto s=snapshot();if(!s)return false;
+        return std::any_of(s->lowToHigh.begin(),s->lowToHigh.end(),[&](const Row& r){
+            return r.sourceID==id&&!r.installedID.empty()&&r.info.compatibility==csios::ModCompatibility::ready;
+        });
+    }catch(...){return false;}
 }

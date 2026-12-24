@@ -24,6 +24,7 @@ import PadInputState
     // A captured chord must not repeat into gameplay before physical release.
     private var suppressedKeys=Set<Int>()
     private var gameplayEnabled = true
+    private var titleDialogVisible = false
     public var isGameplayInputEnabled:Bool {gameplayEnabled}
     private let controllerMapper = ControllerMapper()
     private var keyboardConnected = GCKeyboard.coalesced != nil
@@ -58,6 +59,7 @@ import PadInputState
         controllerMapper.onMask = { [weak self] m in self?.controllerMask=m;self?.emitCombined() }
         controllerMapper.onAxes = {[weak self] a in self?.onAxesChanged?(a)}
         controllerMapper.onDisconnect = {[weak self] in self?.cancelDepartingPointerIfReleased()}
+        controllerMapper.onCaptureCancelled = {[weak self] in self?.onHardwareCaptureCancelled?()}
         controllerMapper.onDevices = { [weak self] in self?.hardwareChanged() }
         controllerMapper.onActivity = { [weak self] in
             guard let self=self else{return}
@@ -76,6 +78,15 @@ import PadInputState
     public func setGameplayInputEnabled(_ enabled:Bool) {
         if !enabled {suppressedKeys.formUnion(keyboardHeld.keys)}
         gameplayEnabled=enabled;controllerMapper.setEnabled(enabled);resetInput();refresh()
+    }
+    /// Owns only virtual touch-button visibility/hit testing while an
+    /// authenticated native title Settings dialog uses the direct touch screen.
+    /// Physical keyboard/controller and unclaimed stylus are not disabled.
+    public func setTitleDialogVisible(_ visible:Bool) {
+        guard titleDialogVisible != visible else{return}
+        titleDialogVisible=visible
+        if visible {clearTouchButtons();cancelDepartingPointerIfReleased()}
+        refresh()
     }
     /// Nonshipping layout-test helper; final title must render its own settings page.
     public func beginLayout() { resetInput(); edit=true;refresh() }
@@ -136,7 +147,7 @@ import PadInputState
         if changed {selectPrompt(.controller)}
         return changed
     }
-    public func controllerPrompts(for action:PadAction)->[InputPrompt] {controllerMapper.prompts(for:action)}
+    public func controllerPrompts(for action:PadAction,session:UUID?=nil)->[InputPrompt] {controllerMapper.prompts(for:action,session:session)}
     public func prompts(for action:PadAction)->[InputPrompt] {
         switch promptInput {
         case .touch:return [.init(text:action.title,titleMark:"")]
@@ -167,18 +178,31 @@ import PadInputState
         var p=profile;p.bind(c.action,chord:chord,append:c.append);replaceProfile(p)
         selectPrompt(.keyboard);c.done(.init(text:chord.label,symbolName:"keyboard",titleMark:ControlProfile.paintKeyboardMark(chord)))
     }
-    public func beginControllerCapture(_ action:PadAction,append:Bool,authorize:@escaping()->Bool = {true},done:@escaping(InputPrompt)->Void) {
-        cancelKeyboardCapture();controllerMapper.beginCapture(action,append:append,authorize:authorize){ [weak self] p in self?.selectPrompt(.controller);done(p) }
+    @discardableResult public func beginControllerCapture(_ action:PadAction,append:Bool,session:UUID?=nil,
+        authorize:@escaping()->Bool = {true},done:@escaping(InputPrompt)->Void)->Bool {
+        cancelKeyboardCapture()
+        return controllerMapper.beginCapture(action,append:append,session:session,authorize:authorize){ [weak self] p in self?.selectPrompt(.controller);done(p) }
     }
     public func cancelControllerCapture(){controllerMapper.cancelCapture()}
-    public func clearControllerBinding(_ action:PadAction){controllerMapper.clear(action);publishPrompts()}
-    public func noteDirectTouch(){selectPrompt(.touch)}
+    @discardableResult public func clearControllerBinding(_ action:PadAction,session:UUID?=nil)->Bool {
+        let changed=controllerMapper.clear(action,session:session)
+        if changed {publishPrompts()};return changed
+    }
+    public func noteDirectTouch(){
+        // The GamePad stylus is a separate required gameplay channel. With
+        // hardware connected, touching a battle card or other native touch
+        // pane must not replace the last keyboard/controller button hints.
+        // Only a real hardware input changes the active hardware profile.
+        if hardwareConnected {
+            if promptInput == .touch {selectPrompt(keyboardConnected ? .keyboard:.controller)}
+        } else if promptInput != .touch {selectPrompt(.touch)}
+    }
     public func setTouchButton(_ action:PadAction,visible:Bool,nx:Double,ny:Double,diameter:Double) {
         var p=profile;p.show(action,visible:visible);p.move(action,nx:nx,ny:ny);p.resize(action,diameter:diameter);replaceProfile(p)
     }
     private func refresh() {
         for b in profile.bindings {
-            let l=labels[b.action];l.isHidden = !b.visible || (!edit && (!gameplayEnabled || hardwareConnected))
+            let l=labels[b.action];l.isHidden = !b.visible || (!edit && (!gameplayEnabled || hardwareConnected || titleDialogVisible))
             let a=PadAction(rawValue:b.action)!,title=a.title
             let key=keyboardPrompts(for:a).first
             l.text = key.map{title+"\n⌨ "+$0.text} ?? title
@@ -211,7 +235,7 @@ import PadInputState
     public override func hitTest(_ p:CGPoint,with event:UIEvent?) -> UIView? {
         guard !isHidden,alpha>0.01,isUserInteractionEnabled,point(inside:p,with:event) else {return nil}
         if edit && done.frame.contains(p) {return done}
-        if !edit && (hardwareConnected || !gameplayEnabled) {return nil}
+        if !edit && (hardwareConnected || !gameplayEnabled || titleDialogVisible) {return nil}
         return edit || action(at:p) != nil ? self : nil
     }
     public override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {

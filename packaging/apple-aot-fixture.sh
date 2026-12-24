@@ -8,6 +8,7 @@ support=$(cd "$1" && pwd -P); upstream=$(cd "$2" && pwd -P)
 out=$3; [[ ! -e "$out" && ! -L "$out" ]]
 mkdir -m 700 "$out"; out=$(cd "$out" && pwd -P)
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+python3 -B "$support/TitleAOT/tests/test_archive_members.py"
 # The actual offline table builder consumes real device objects, even for this toy.
 xcrun --sdk iphoneos clang++ -target arm64-apple-ios15.0 -isysroot "$sdk" -std=c++17 \
     -DPAINTSPLASH_TARGET_IOS=1 -mcpu=generic -O2 -I"$upstream/runtime/include" \

@@ -1,0 +1,219 @@
+# INERT EXAMPLE. Activate only after explicit owner approval of ciphertext
+# publication and exact reviewed code-only source/payload/workflow audit.
+# This one-time workflow is bound to the specific approved ciphertext identity
+# and exact isolated commit with one previously audited public-source parent.
+# No original title resources, music, icon, ROM, IPA or signing credentials.
+name: Authorized encrypted native binary link
+on:
+  workflow_dispatch:
+    inputs:
+      ciphertext_commit:
+        description: 'Exact immutable ciphertext-only transport commit in this repo'
+        required: true
+        type: string
+      ciphertext_size:
+        description: 'Exact authenticated ciphertext byte length'
+        required: true
+        type: string
+      ciphertext_sha256:
+        description: 'Expected SHA-256 of the authenticated ciphertext file'
+        required: true
+        type: string
+      bundle_id:
+        description: 'Intended app bundle identifier for private sideload assembly'
+        required: true
+        type: string
+      return_encrypted_diagnostics:
+        description: 'Include private compiler diagnostics inside failed ciphertext only if owner approved'
+        required: true
+        type: boolean
+        default: false
+      runner:
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
+permissions:
+  contents: read
+concurrency:
+  group: encrypted-native-link
+  cancel-in-progress: false
+jobs:
+  link:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Roxify981/color-splash-ios' }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - name: Check out exact approved public support revision
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check out public MPL runtime source at exact pin
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: SomeComputerGuy/paintsplash
+          ref: c0ccf4b74c224f4e2957e64863a008fbdd6612cc
+          path: deps/paintsplash
+          sparse-checkout: |
+            /runtime/src/
+            /runtime/include/
+            /runtime/tools/
+            /runtime/shaders/
+            /runtime/third_party/cemu/
+            /runtime/third_party/fmt/
+            /runtime/third_party/zstd/
+            /runtime/third_party/lzma920/
+            /cmake/
+            /CMakeLists.txt
+            /LICENSE
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check out glslang
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: KhronosGroup/glslang
+          ref: 8a85691a0740d390761a1008b4696f57facd02c4
+          path: deps/glslang
+          persist-credentials: false
+      - name: Check out public SDL3
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: libsdl-org/SDL
+          ref: fa2c02bb6e21974a89ea9824bc53c9932abe5f9c
+          path: deps/SDL
+          persist-credentials: false
+      - name: Check out public XZ
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: tukaani-project/xz
+          ref: a522a226545730551f7e7c2685fab27cf567746c
+          path: deps/xz
+          persist-credentials: false
+      - name: Check out public libarchive
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: libarchive/libarchive
+          ref: 7219b0134d771dc4b51bf86b4d01761b87398b1b
+          path: deps/libarchive
+          persist-credentials: false
+      - name: Check out public Vulkan-Headers
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: KhronosGroup/Vulkan-Headers
+          ref: 2fa203425eb4af9dfc6b03f97ef72b0b5bcb8350
+          path: deps/Vulkan-Headers
+          persist-credentials: false
+      - name: Check out public Volk
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: zeux/volk
+          ref: 4f3bcee79618a9abe79f4c717c50379197c77512
+          path: deps/volk
+          persist-credentials: false
+      - name: Check out public VMA
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
+          ref: 1d8f600fd424278486eade7ed3e877c99f0846b1
+          path: deps/VMA
+          persist-credentials: false
+      - name: Prepare verified public toolchain and MoltenVK/FFmpeg inputs
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          mkdir -m 700 "$RUNNER_TEMP/cs-public-link-deps"
+          d="$RUNNER_TEMP/cs-public-link-deps"
+          case "$(uname -m)" in
+            arm64) plat=darwin-arm64; sha=4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876 ;;
+            x86_64) plat=darwin-amd64; sha=1e85787809b37cd1917f67029f47f47ee9c9940545beb1f60e08ee5feac3fade ;;
+            *) exit 1 ;;
+          esac
+          curl -fL --silent --show-error -o "$d/age.tar.gz" "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-$plat.tar.gz"
+          printf '%s  %s\n' "$sha" "$d/age.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$d/age.tar.gz" -C "$d" age/age
+          test "$("$d/age/age" --version)" = v1.4.0
+          curl -fL --silent --show-error -o "$d/MoltenVK-ios.tar" https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-ios.tar
+          printf '%s  %s\n' b5d947b1660e6e9fed40b9cd2387e160aaab9e80b775c0cef7e14059405178c1 "$d/MoltenVK-ios.tar" | shasum -a 256 -c -
+          tar -xf "$d/MoltenVK-ios.tar" -C "$d" MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework
+          python3 -B packaging/check_mvk_xcframework.py "$d/MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework" --deployment 15.0
+          curl -fL --silent --show-error -o "$d/ffmpeg-9.0.3.tar.xz" https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz
+          printf '%s  %s\n' ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da "$d/ffmpeg-9.0.3.tar.xz" | shasum -a 256 -c -
+          tar -xJf "$d/ffmpeg-9.0.3.tar.xz" -C "$d"
+          if ! command -v glslc >/dev/null; then brew install shaderc; fi
+          glslc --version
+          bash packaging/build-ios-ffmpeg.sh "$GITHUB_WORKSPACE" "$d/ffmpeg-9.0.3" "$RUNNER_TEMP/cs-device-ffmpeg"
+      - name: Apply all reviewed public native patches before handling ciphertext
+        shell: bash
+        run: bash packaging/prepare-public-binary-link-upstream.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/deps/paintsplash"
+      - name: Validate immutable ciphertext-only transport reference
+        shell: bash
+        env:
+          CIPHERTEXT_COMMIT: ${{ inputs.ciphertext_commit }}
+          EXPECTED_CIPHERTEXT_SHA256: ${{ inputs.ciphertext_sha256 }}
+          EXPECTED_CIPHERTEXT_SIZE: ${{ inputs.ciphertext_size }}
+        run: |
+          set -euo pipefail
+          [[ "$CIPHERTEXT_COMMIT" =~ ^[0-9a-f]{40}$ && "$EXPECTED_CIPHERTEXT_SHA256" =~ ^[0-9a-f]{64}$ && "$EXPECTED_CIPHERTEXT_SIZE" =~ ^[1-9][0-9]{0,8}$ ]]
+          test "$EXPECTED_CIPHERTEXT_SIZE" = 24148608
+          test "$EXPECTED_CIPHERTEXT_SHA256" = 3ec6586ac63951c8195b0c3dcb195263525cf062554048d90d97ffbd3dde9e0a
+          test "$CIPHERTEXT_COMMIT" = 0d55243f3b84a75a36ab8a6aad02abd39d031ef5
+      - name: Check out only authorized encrypted transport commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ inputs.ciphertext_commit }}
+          path: ciphertext-transport
+          persist-credentials: false
+      - name: Reassemble and verify exact authenticated ciphertext only
+        shell: bash
+        env:
+          CIPHERTEXT_COMMIT: ${{ inputs.ciphertext_commit }}
+          EXPECTED_CIPHERTEXT_SHA256: ${{ inputs.ciphertext_sha256 }}
+          EXPECTED_CIPHERTEXT_SIZE: ${{ inputs.ciphertext_size }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git -C ciphertext-transport rev-parse HEAD)" = "$CIPHERTEXT_COMMIT"
+          test "$(git -C ciphertext-transport cat-file -p HEAD | sed -n '/^$/q;/^parent /p')" = 'parent 6a8378ce8756add628e7077bacd533e362b5c8bb'
+          test "$(git -C ciphertext-transport rev-parse HEAD^{tree})" = 51da9d9cc3402a69e87f021c68a299ab2179d06c
+          test "$(git -C ciphertext-transport rev-parse HEAD:encrypted-input-v2)" = 9b440fc7927ae398a729614a37e2c99a3b16d7d4
+          test "$(git -C ciphertext-transport ls-tree --name-only HEAD)" = encrypted-input-v2
+          expected_entries=$(( (EXPECTED_CIPHERTEXT_SIZE + 524287) / 524288 + 1 ))
+          git -C ciphertext-transport ls-tree -r HEAD | awk -v expected="$expected_entries" '($1!="100644" || $2!="blob"){bad=1} END{if(bad||NR!=expected)exit 1}'
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'END{print $4}')" -ge 6291456
+          python3 -B packaging/reassemble-encrypted-input.py ciphertext-transport/encrypted-input-v2 \
+            "$RUNNER_TEMP/encrypted-code-link-input-v2.tar.gz.age" --expected-size "$EXPECTED_CIPHERTEXT_SIZE" --expected-sha256 "$EXPECTED_CIPHERTEXT_SHA256"
+      - name: Authorized private device link, encrypted result only
+        id: private_link
+        shell: bash
+        env:
+          CS_LINK_INPUT_IDENTITY: ${{ secrets.CS_PRIVATE_LINK_INPUT_IDENTITY }}
+          CS_LINK_OUTPUT_RECIPIENT: ${{ secrets.CS_PRIVATE_LINK_OUTPUT_RECIPIENT }}
+          CS_IOS_GLSLANG_SRC: ${{ github.workspace }}/deps/glslang
+          CS_IOS_SDL_SRC: ${{ github.workspace }}/deps/SDL
+          CS_IOS_XZ_SRC: ${{ github.workspace }}/deps/xz
+          CS_IOS_LIBARCHIVE_SRC: ${{ github.workspace }}/deps/libarchive
+          CS_IOS_VOLK_SRC: ${{ github.workspace }}/deps/volk
+          CS_IOS_VULKAN_HEADERS_SRC: ${{ github.workspace }}/deps/Vulkan-Headers
+          CS_IOS_VMA_SRC: ${{ github.workspace }}/deps/VMA
+          CS_IOS_FFMPEG_INSTALL: ${{ runner.temp }}/cs-device-ffmpeg/install
+          APP_BUNDLE_ID: ${{ inputs.bundle_id }}
+          CS_LINK_ALLOW_ENCRYPTED_DIAGNOSTICS: ${{ inputs.return_encrypted_diagnostics }}
+        run: |
+          bash packaging/run-private-encrypted-binary-link.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/deps/paintsplash" \
+            "$RUNNER_TEMP/encrypted-code-link-input-v2.tar.gz.age" "$RUNNER_TEMP/cs-public-link-deps/age/age" \
+            "$RUNNER_TEMP/cs-public-link-deps/MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework" "$APP_BUNDLE_ID" \
+            "$RUNNER_TEMP/encrypted-native-link-result.tar.gz.age"
+      - name: Return only authenticated ciphertext
+        if: ${{ !cancelled() && steps.private_link.outcome != 'skipped' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: encrypted-native-link-result
+          path: ${{ runner.temp }}/encrypted-native-link-result.tar.gz.age
+          if-no-files-found: ignore
+          retention-days: 1
+          compression-level: 0

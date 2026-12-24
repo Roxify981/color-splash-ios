@@ -11,7 +11,7 @@ extern "C" {
 // No direct Metal draws. MoltenVK owns its drawable pool and swapchain.
 // Call before boot_runtime and never use for an external UIWindowScene.
 BOOL cs_ios_native_prepare(CAMetalLayer *layer, uint32_t width, uint32_t height,
-                           uint32_t screenHz, NSError **error);
+                           uint32_t screenHz, NSError * _Nullable * _Nullable error);
 // Main thread before boot: installs the one upstream presentation window.
 void cs_ios_native_attach_before_boot(void);
 // Geometry/coverage atomics can be set while guest is active. After geometry

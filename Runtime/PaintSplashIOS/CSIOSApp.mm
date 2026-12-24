@@ -1,17 +1,19 @@
 // Original native app entry / lifecycle for the pinned Paint Splash adaptation.
-// No title selection, file importer, or native options UI. Only linked code and
-// the private immutable game tree may boot. Actual title/settings integration
-// remains a separate required native hook; do not ship this alone as a port.
+// No title selection, ROM importer, or host options UI. Only linked code and
+// the private immutable game tree may boot. The actual private title Settings
+// and tutorial hooks are mandatory linked inputs; full device verification remains.
 #import <UIKit/UIKit.h>
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstdio>
 #include "CSIOSContentMods.hpp"
 #include "CSIOSModCompatibility.h"
 #include "CSIOSModCatalog.hpp"
+#include "CSIOSNativeModProvider.h"
 #include <string>
 #include <thread>
 #include "audio_out.h"
@@ -30,6 +32,9 @@
 
 extern "C" bool cs_ios_scan_dropped_mods_at_boot(const char*,uint32_t);
 extern "C" void cs_ios_schedule_dropped_mods_scan(void);
+extern "C" bool cs_ios_bind_native_mod_picker_presenter(void*);
+extern "C" bool cs_native_tutorial_init() noexcept;
+int fs_save_writes();
 
 namespace {
 std::atomic<bool> gBootClaimed{false};
@@ -56,6 +61,7 @@ std::string gameLanguage(const std::string& releaseName) {
 
 @interface CSIOSGameController : UIViewController
 - (void)setAppInactive:(BOOL)inactive;
+- (void)beginNativeSaveGrace;
 @end
 @implementation CSIOSGameController {
     CSIOSGamePadView *_gameView;
@@ -63,8 +69,12 @@ std::string gameLanguage(const std::string& releaseName) {
     CADisplayLink *_inputHeartbeat;
     BOOL _didAppear;
     BOOL _reportedFailure;
+    UIBackgroundTaskIdentifier _saveGraceTask;
+    uint64_t _saveGraceEpoch;
+    BOOL _saveGraceArmed;
 }
 - (void)loadView {
+    _saveGraceTask=UIBackgroundTaskInvalid;
     _gameView=[[CSIOSGamePadView alloc] initWithFrame:CGRectZero];
     self.view=_gameView;
     _inputs=[[CSIOSInputCoordinator alloc] initWithGameView:_gameView];
@@ -109,13 +119,16 @@ std::string gameLanguage(const std::string& releaseName) {
     NSURL* support=[[fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"ColorSplash" isDirectory:YES];
     NSURL* cache=[[fm URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"ColorSplash" isDirectory:YES];
     NSURL* saves=[support URLByAppendingPathComponent:@"Saves" isDirectory:YES];
-    NSURL* states=[support URLByAppendingPathComponent:@"States" isDirectory:YES];
     NSURL* mods=[support URLByAppendingPathComponent:@"ContentPacks" isDirectory:YES];
-    if(!makeFolder(saves,&error)||!makeFolder(states,&error)||!makeFolder(mods,&error)||!makeFolder(cache,&error)) { [self presentBootFailure:@"Private save/cache folders could not be created."];return; }
+    // Ordinary app-private Application Support data survives relaunch/update.
+    // The standard after-first-unlock protection also permits a normal save
+    // already underway to finish during a short iOS background grace period.
+    NSDictionary* saveProtection=@{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication};
+    if(![fm createDirectoryAtURL:saves withIntermediateDirectories:YES attributes:saveProtection error:&error]||
+        !makeFolder(mods,&error)||!makeFolder(cache,&error)) { [self presentBootFailure:@"Private save/cache folders could not be created."];return; }
     // Startup uses the signed immutable game directory. User-dropped mods are
     // handled by the independent data overlay (not this frozen code-patch dir).
     config::game_dir=filePath(game);config::save_dir=filePath(saves);config::cache_dir=filePath(cache);config::packs_dir=filePath(frozenPacks);config::code_dir.clear();
-    const auto statePath=filePath(states);setenv("PAINTSPLASH_STATE_DIR",statePath.c_str(),1);
     if(![_gameView prepareForNativeBoot:&error]) { [self presentBootFailure:error.localizedDescription ?: @"The native GamePad window could not be initialized."];return; }
     [_gameView setSurfaceActive:!gInactive.load()];
     CSIOSGameController* owner=self; // retain controller through one-shot boot
@@ -123,6 +136,7 @@ std::string gameLanguage(const std::string& releaseName) {
     auto modPrefs=filePath([support URLByAppendingPathComponent:@"ModPreferences.txt"]);
     NSURL* videoPrefs=[support URLByAppendingPathComponent:@"VideoPrefs.plist"];
     pthread_detach(platform::deep_thread([owner,modRoot,modPrefs,videoPrefs] {
+        @autoreleasepool {
         platform::set_thread_name("ios-boot");
         const auto rpx=gameid::game_rpx_path(config::game_dir); const auto tid=gameid::title_id(config::game_dir);
         const auto* build=gameid::by_sha256(gameid::sha256_file(rpx));
@@ -130,20 +144,28 @@ std::string gameLanguage(const std::string& releaseName) {
             dispatch_async(dispatch_get_main_queue(),^{[owner presentBootFailure:@"The packaged game revision does not match a supported private build."];}); return;
         }
         char titleID[17]; snprintf(titleID,sizeof titleID,"%016llx",(unsigned long long)tid);
+        // Native account slot/user + common + MLC data remain local and are
+        // namespaced by exact full title ID, not an installation's bundle or Documents.
+        config::save_dir+="/"+std::string(titleID);
+        NSURL* titleSave=[NSURL fileURLWithPath:[NSString stringWithUTF8String:config::save_dir.c_str()] isDirectory:YES];
+        NSError* saveError=nil;
+        if(![[NSFileManager defaultManager] createDirectoryAtURL:titleSave withIntermediateDirectories:YES
+                attributes:@{NSFileProtectionKey:NSFileProtectionCompleteUntilFirstUserAuthentication} error:&saveError]) {
+            dispatch_async(dispatch_get_main_queue(),^{[owner presentBootFailure:@"The private native game save directory is unavailable."];});return;
+        }
         std::string modError;
         // Exact permitted RPX hash/region prevalidated by build preflight. The
         // data-only resolver starts empty. Host scanner/preparation/UI will
         // publish validated snapshots at a real safe resource reload boundary.
         const unsigned revision=tid==0x000500001f600b00ull ? 0u : 16u;
         const auto baseContent=config::game_dir+"/content";
-        if(!cs_ios_bind_content_compatibility(baseContent.c_str(),modRoot.c_str(),titleID,revision)||
-           !cs_ios_content_mods::initialize(modRoot,{titleID,revision},modError)) {
-            dispatch_async(dispatch_get_main_queue(),^{[owner presentBootFailure:@"The private content mod store could not be initialized."];}); return;
-        }
+        const bool contentStoreReady=cs_ios_bind_content_compatibility(baseContent.c_str(),modRoot.c_str(),titleID,revision)&&
+            cs_ios_content_mods::initialize(modRoot,{titleID,revision},modError);
         // Private Files scan runs synchronously on this boot worker, not UIKit.
         // A failed or incomplete scan leaves the immutable base game usable.
-        if(cs_ios_mod_catalog::initialize(modPrefs,modRoot,{titleID,revision})) {
+        if(contentStoreReady&&cs_ios_mod_catalog::initialize(modPrefs,modRoot,{titleID,revision})) {
             if(!cs_ios_scan_dropped_mods_at_boot(titleID,revision)) LOG("[ios] content mod scan incomplete; preserving validated baseline");
+            if(!cs_ios_register_native_mods_page()) LOG("[ios] native mods page unavailable");
         } else LOG("[ios] mod preferences unavailable; booting unmodified content");
         cs_ios_mod_catalog::markGuestStarted(); // no live asset cache mutation
         const auto releaseName=std::string(release::name_of(gameid::dump_release(build->releaseId,tid)));
@@ -154,9 +176,14 @@ std::string gameLanguage(const std::string& releaseName) {
         setenv("PAINTSPLASH_CS_TASK_PERF","1",1);setenv("PAINTSPLASH_SKIP_FADE","0",1);
         real60::set(false);one_picture::want(true);
         boot_runtime(); // patched: exact prelinked RPX/patch identity, no JIT
+        // No host state picker, auto snapshot, or restore-on-restart. A cold
+        // launch starts the game's genuine title path and reads native saves.
+        ss::set_start_hold(false);ss::set_auto_interval(0);
+        if(!cs_native_tutorial_init()) LOG("[ios] bounded native tutorial prompt arena unavailable");
         gfx::init();     // same worker ordering as verified upstream desktop host
         dispatch_sync(dispatch_get_main_queue(),^{
             [owner->_gameView rendererDidStart];
+            if(!cs_ios_bind_native_mod_picker_presenter((__bridge void*)owner)) LOG("[ios] native Files picker handoff unavailable");
             auto hz=owner->_gameView.window.screen.maximumFramesPerSecond;
             if(!CSIOSAttachTitleVideo(owner->_gameView,videoPrefs,hz>0?(unsigned)hz:60u))
                 LOG("[ios] video preference bridge unavailable");
@@ -164,16 +191,46 @@ std::string gameLanguage(const std::string& releaseName) {
             [owner setAppInactive:gInactive.load()];
         }); // UIKit never waits on this worker; no circular sync dependency
         start_game_thread(); // real guest scheduler owns all gameplay updates
+        } // autoreleasepool for native boot worker
     }));
 }
+- (void)finishNativeSaveGrace:(uint64_t)epoch {
+    if(!_saveGraceArmed||epoch!=_saveGraceEpoch)return;
+    _saveGraceArmed=NO;
+    UIBackgroundTaskIdentifier task=_saveGraceTask;_saveGraceTask=UIBackgroundTaskInvalid;
+    if(task!=UIBackgroundTaskInvalid)[UIApplication.sharedApplication endBackgroundTask:task];
+}
+- (void)beginNativeSaveGrace {
+    if(_saveGraceArmed||!gInactive.load()||!gNativeReady.load())return;
+    const uint64_t epoch=++_saveGraceEpoch;
+    _saveGraceArmed=YES;
+    __weak CSIOSGameController* weakSelf=self;
+    _saveGraceTask=[UIApplication.sharedApplication beginBackgroundTaskWithName:@"Finish native game save" expirationHandler:^{
+        [weakSelf finishNativeSaveGrace:epoch];
+    }];
+    if(_saveGraceTask==UIBackgroundTaskInvalid){_saveGraceArmed=NO;return;}
+    // Observe the existing scheduler's pause and ordinary SAVE/FSClose
+    // transaction completion. Never write/rename an unfinished save or keep
+    // the game running beyond a short bounded OS-authorized grace.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(8);
+        while(gInactive.load()&&std::chrono::steady_clock::now()<deadline){
+            ss::wait_left(100);
+            if(ss::paused()&&fs_save_writes()==0)break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        dispatch_async(dispatch_get_main_queue(),^{[weakSelf finishNativeSaveGrace:epoch];});
+    });
+}
 - (void)setAppInactive:(BOOL)inactive {
-    gInactive.store(inactive);
+    const bool wasInactive=gInactive.exchange(inactive);
+    if(!inactive)[self finishNativeSaveGrace:_saveGraceEpoch];
     _inputHeartbeat.paused=inactive;
     [_inputs setGameInputActive:!inactive&&_gameView.isGamePadReady];
     [_gameView setSurfaceActive:!inactive];
     if(gNativeReady.load()) {
         if(inactive) {cs_native_title_page_invalidate();cs_title_video_invalidate();}
-        else {auto hz=_gameView.window.screen.maximumFramesPerSecond;cs_title_video_screen_changed(hz>0?(unsigned)hz:60u);cs_ios_schedule_dropped_mods_scan();}
+        else {auto hz=_gameView.window.screen.maximumFramesPerSecond;cs_title_video_screen_changed(hz>0?(unsigned)hz:60u);if(wasInactive)cs_ios_schedule_dropped_mods_scan();}
         ss::set_pause(ss::kPauseBackground,inactive);
         // Existing SDL output pause/resume retains actual supplied media only.
         // No new audio generation or separate user-facing settings.
@@ -197,6 +254,7 @@ std::string gameLanguage(const std::string& releaseName) {
 }
 - (void)applicationDidBecomeActive:(UIApplication*)application { (void)application;[_game setAppInactive:NO]; }
 - (void)applicationWillResignActive:(UIApplication*)application { (void)application;[_game setAppInactive:YES]; }
+- (void)applicationDidEnterBackground:(UIApplication*)application { (void)application;[_game beginNativeSaveGrace]; }
 @end
 
 int main(int argc,char* argv[]) {

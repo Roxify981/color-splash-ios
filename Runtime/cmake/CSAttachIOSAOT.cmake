@@ -42,7 +42,11 @@ function(cs_attach_ios_aot target archive)
     if(NOT "${_nmrc}" STREQUAL "0")
         message(FATAL_ERROR "Could not examine actual device archive symbols: ${_nmerr}")
     endif()
-    foreach(_sym IN ITEMS g_recomp_funcs g_recomp_func_count g_recomp_imports g_recomp_import_count g_recomp_entry_point)
+    # Seven external ABI roots, including the exact-title and exact-builtin
+    # identity digests (the static loader checks both before guest writes).
+    set(_cs_aot_roots g_recomp_funcs g_recomp_func_count g_recomp_imports g_recomp_import_count g_recomp_entry_point
+        cs_aot_rpx_sha256 cs_aot_builtin_patch_sha256)
+    foreach(_sym IN LISTS _cs_aot_roots)
         string(REGEX MATCHALL "[ \t]_${_sym}([\r\n]|$)" _defs "${_symbols}")
         list(LENGTH _defs _count)
         if(NOT _count EQUAL 1)
@@ -55,6 +59,14 @@ function(cs_attach_ios_aot target archive)
     # adapter and platform glue must not attempt to load arbitrary native code.
     target_compile_definitions("${target}" PRIVATE PAINTSPLASH_STATIC_IOS_AOT=1)
     target_link_libraries("${target}" PRIVATE "${archive}")
+    # Explicit archive-root extraction and dead-strip retention. RecompEntry
+    # and RecompImport arrays retain ordinary native function symbols via
+    # relocations. Do not also add -force_load or duplicate the archive: a
+    # single link input plus unique -u roots is sufficient and avoids duplicate
+    # symbol provenance. Darwin assembler names have the leading underscore.
+    foreach(_sym IN LISTS _cs_aot_roots)
+        target_link_options("${target}" PRIVATE "LINKER:-u,_${_sym}")
+    endforeach()
     set_target_properties("${target}" PROPERTIES CS_IOS_AOT_ATTACHED TRUE)
     # Repeat metadata validation if an archive changes after configure.
     add_custom_command(TARGET "${target}" PRE_LINK

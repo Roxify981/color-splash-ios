@@ -15,6 +15,7 @@ public struct TitleControlRow {
 @MainActor public final class TitleControlsModel {
     private let input:ControlOverlay
     private var active:UInt64=0,previous:UInt64=0
+    private var selectedControllerSession:UUID?
     /// Additional live title-thread authorization (mailbox generation). Invoked
     /// again immediately before applying captured keyboard/controller bindings.
     public var isGuestPageActive:((UInt64)->Bool)?
@@ -31,7 +32,7 @@ public struct TitleControlRow {
         guard valid(id) else{return nil}
         return PadAction.allCases.map {a in
             TitleControlRow(action:a,name:a.title,touch:input.profile.bindings[a.rawValue],
-                keyboard:input.keyboardPrompts(for:a),controller:input.controllerPrompts(for:a),
+                keyboard:input.keyboardPrompts(for:a),controller:input.controllerPrompts(for:a,session:selectedControllerSession),
                 activePrompt:input.prompts(for:a).first)
         }
     }
@@ -40,8 +41,8 @@ public struct TitleControlRow {
         return input.connectedControllers
     }
     @discardableResult public func selectController(_ id:UInt64,session:UUID)->Bool {
-        guard valid(id) else{return false}
-        return input.selectController(session)
+        guard valid(id),input.selectController(session) else{return false}
+        selectedControllerSession=session;return true
     }
     @discardableResult public func touch(_ id:UInt64,action:PadAction,visible:Bool,x:Double,y:Double,diameter:Double)->Bool {
         guard valid(id),x.isFinite,y.isFinite,diameter.isFinite else{return false}
@@ -54,16 +55,18 @@ public struct TitleControlRow {
         };return true
     }
     @discardableResult public func captureController(_ id:UInt64,action:PadAction,append:Bool)->Bool {
-        guard valid(id),!input.connectedControllers.isEmpty else{return false}
-        input.beginControllerCapture(action,append:append,authorize:{[weak self] in self?.valid(id)==true}){[weak self] p in
+        guard valid(id),let session=selectedControllerSession else{return false}
+        return input.beginControllerCapture(action,append:append,session:session,
+            authorize:{[weak self] in self?.valid(id)==true}){[weak self] p in
             guard let self=self,self.valid(id) else{return};self.onBindingCaptured?(id,action,p)
-        };return true
+        }
     }
     @discardableResult public func clearKeyboard(_ id:UInt64,action:PadAction)->Bool {
         guard valid(id) else{return false};input.clearKeyboardBinding(action);return true
     }
     @discardableResult public func clearController(_ id:UInt64,action:PadAction)->Bool {
-        guard valid(id) else{return false};input.clearControllerBinding(action);return true
+        guard valid(id),let session=selectedControllerSession else{return false}
+        return input.clearControllerBinding(action,session:session)
     }
     public func cancelCapture(_ id:UInt64){
         guard id != 0,id==active else{return}
@@ -71,6 +74,6 @@ public struct TitleControlRow {
     }
     public func closeTitlePage(_ id:UInt64){if id != 0 && id==active {invalidatePage()}}
     public func invalidatePage(){
-        active=0;input.cancelKeyboardCapture();input.cancelControllerCapture()
+        active=0;selectedControllerSession=nil;input.cancelKeyboardCapture();input.cancelControllerCapture()
     }
 }

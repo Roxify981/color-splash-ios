@@ -68,7 +68,7 @@ unsigned cs_scale_update(CSScaleState* s,CSScaleObservation o,double dt) {
         o.deadlineMissFraction>=0 && o.deadlineMissFraction<=1;
     if(i>cap || o.memoryWarning || o.thermal>=CSThermalSerious) {
         i=cap; s->goodSeconds=0;s->badSeconds=0;s->cooldown=15;
-    } else if(!valid || o.loading) {
+    } else if(o.loading || (!valid && s->choice==CSScaleAuto)) {
         s->goodSeconds=0;s->badSeconds=0; // no inferred headroom from loading
     } else if(s->choice==CSScaleAuto) {
         // Increase only after sustained low GPU usage and negligible deadline misses.

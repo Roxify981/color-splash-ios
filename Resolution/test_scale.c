@@ -32,5 +32,13 @@ int main(void){
     o.thermal=CSThermalCritical;assert(simulate(&state,o,1)==100);
     cs_scale_init(&state,(CSScaleChoice)72);assert(state.applied==100&&state.choice==CSScaleOne);
     o.thermal=CSThermalNominal;o.gpuBusyFraction=NAN;assert(simulate(&state,o,10)==100);
+    // Explicit requested quality may use verified memory/thermal/texture
+    // observations even when actual GPU/presentation metrics are unavailable.
+    cs_scale_init(&state,CSScaleTwo);o.statsValid=false;o.thermal=CSThermalNominal;
+    o.maxTextureDimension=4096;o.extraGPUBytesBudget=250000000;o.loading=false;
+    assert(simulate(&state,o,1)==200);
+    o.extraGPUBytesBudget=0;assert(simulate(&state,o,1)==100);
+    cs_scale_init(&state,CSScaleAuto);o.extraGPUBytesBudget=250000000;
+    assert(simulate(&state,o,15)==100); // Auto still requires genuine cadence.
     puts("PASS: render-resolution policy, headroom, actual cadence, thermal/pressure guards, independent GamePad logical size");
 }

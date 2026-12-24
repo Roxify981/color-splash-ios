@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Internal PRIVATE runner process. Parent captures stdout/stderr exclusively to
+# private log. Never invoke from an unreviewed/public plaintext artifact path.
+set -euo pipefail
+umask 077
+[[ $# == 7 ]] || exit 64
+support=$1; upstream=$2; cipher=$3; work=$4; age=$5; mvk=$6; bundle=$7
+[[ -f "$work/input.identity" && -x "$age" && -f "$cipher" ]]
+# Keep the entire private-patched source checkout inside the fresh private
+# scratch directory. The original reviewed public checkout remains untouched.
+cp -R "$upstream" "$work/upstream"
+upstream="$work/upstream"
+"$age" -d -i "$work/input.identity" "$cipher" | python3 -B "$support/packaging/unpack-private-code-link-input.py" "$work/input"
+rm -- "$work/input.identity"
+# The decrypted hook bundle is private and exact. Never print its contents,
+# diff, symbols, or apply failure to public CI output.
+settings="$work/input/native-hooks"; binding="$work/input/binding.json"; archive="$work/input/title.a"
+python3 -B "$support/Runtime/PaintSplashIOS/private_link_binding.py" verify --archive "$archive" --binding "$binding" --settings "$settings" --inspect-device-nm >/dev/null
+git -C "$upstream" apply --check "$settings/battle-marks-native-settings-and-prompts.patch"
+git -C "$upstream" apply "$settings/battle-marks-native-settings-and-prompts.patch"
+CS_IOS_BUNDLE_ID="$bundle" CS_IOS_DEPLOYMENT_TARGET=15.0 \
+    bash "$support/packaging/configure-private-binary-link.sh" "$support" "$upstream" "$archive" "$mvk" \
+    "$support/packaging/CSIOSDeviceDepsFromLocal.cmake" "$settings" "$binding" "$support/packaging/NativeAppInfo.plist" "$work/config"
+# Real private device target only, no signing or resources. Keep all generated
+# source/link logs private until encrypted result publication.
+cmake --build "$work/config/project" --config Release --target paintsplash --parallel 2
+python3 -B - "$work" <<'PY'
+import pathlib,sys
+root=pathlib.Path(sys.argv[1]); project=root/'config/project'
+apps=[p for p in project.rglob('paintsplash.app') if p.is_dir() and (p/'Info.plist').is_file()]
+maps=[p for p in project.rglob('*') if p.is_file() and 'linkmap' in p.name.lower() and 'arm64' in p.name.lower() and p.suffix=='.txt']
+if len(apps)!=1 or len(maps)!=1: raise SystemExit('Expected one actual Release device app and arm64 link map')
+(root/'locations.private.txt').write_text(str(apps[0])+'\n'+str(maps[0])+'\n')
+PY
+app=$(sed -n '1p' "$work/locations.private.txt"); linkmap=$(sed -n '2p' "$work/locations.private.txt")
+python3 -B "$support/packaging/check-private-binary-link.py" --app "$app" --link-map "$linkmap" \
+  --archive "$archive" --settings "$settings" --binding "$binding" \
+  --marker "$work/config/project/CS_PRIVATE_BINARY_LINK_ONLY.txt" --bundle-id "$bundle" --minimum 15.0 --output "$work/link-proof.json"

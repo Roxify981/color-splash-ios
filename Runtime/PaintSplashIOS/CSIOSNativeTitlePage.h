@@ -13,6 +13,11 @@ uint64_t cs_native_title_page_begin(unsigned kind);
 bool cs_native_title_page_active(uint64_t page,unsigned kind);
 void cs_native_title_page_end(uint64_t page,unsigned kind);
 void cs_native_title_page_invalidate(void);
+// The verified native Settings lifecycle alone publishes visibility. This
+// hides only touch-control buttons in the host while the title owns the
+// actual touch screen; it does not grant any page token or input authority.
+void cs_native_title_dialog_set_visible(bool visible);
+bool cs_native_title_dialog_visible(void);
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,78 @@
+--- a/runtime/src/vk/vk_surfaces.cpp
++++ b/runtime/src/vk/vk_surfaces.cpp
+@@ -22,6 +22,11 @@
+ #include "resscale_core.h"
+ #include "vk_compile_journal.h"
+ #include "vk_window.h"
++#if defined(PAINTSPLASH_TARGET_IOS) && defined(CS_IOS_RENDER_TELEMETRY)
++#include "CSIOSRenderTelemetry.h"
++#include <chrono>
++#include <limits>
++#endif
+ 
+ 
+ namespace gfx {
+@@ -122,6 +127,9 @@
+ static void release_spares(Surface* s);
+ static void release_all_spares();
+ static void dynres_precreate();
++#if defined(PAINTSPLASH_TARGET_IOS) && defined(CS_IOS_RENDER_TELEMETRY)
++static void ios_render_budget_tick();
++#endif
+ 
+ void set_resolution_scale(float v) { g_res_requested = v > 0 ? clamp_scale(v) : -1.0f; }
+ 
+@@ -171,6 +179,9 @@
+     release_old_shapes();
+     wasOn = on;
+     if (on) dynres_precreate();
++#if defined(PAINTSPLASH_TARGET_IOS) && defined(CS_IOS_RENDER_TELEMETRY)
++    ios_render_budget_tick();
++#endif
+ }
+ 
+ void resolution_shown(float out[3]) {
+@@ -232,6 +243,43 @@
+     return resscale::effective(g_drc_mode.load(std::memory_order_relaxed), s->width, s->height,
+                                  g_drc_phys_snap >> 16, g_drc_phys_snap & 0xFFFF, g_drc_letterboxed_snap);
+ }
++
++#if defined(PAINTSPLASH_TARGET_IOS) && defined(CS_IOS_RENDER_TELEMETRY)
++static void ios_render_budget_tick() {
++    // Same serialized renderer owner as rescaling and surface retirement.
++    using Clock = std::chrono::steady_clock;
++    static Clock::time_point sampled{};
++    const auto now = Clock::now();
++    if (!R.vma || now - sampled < std::chrono::seconds(1)) return;
++    sampled = now;
++    uint64_t estimated = 0;
++    bool measured = false, malformed = false;
++    for (const auto& entry : R.surfaces) {
++        const Surface* s = entry.second.get();
++        if (!s || !s->img.alloc || !s->img.width || !s->img.height || !s->width || !s->height) continue;
++        const auto which = resscale::match(s->width, s->height, s->format, s->tileMode,
++            s->slices, s->isDepth, s->fmt.depth);
++        if (which == resscale::Which::None) continue;
++        VmaAllocationInfo info{};
++        vmaGetAllocationInfo(R.vma, s->img.alloc, &info);
++        // Normalize real allocated bytes to the original guest target area.
++        // Retained aliases are intentionally overcounted rather than optimistic.
++        const long double sourceArea = static_cast<long double>(s->width) * s->height;
++        const long double allocatedArea = static_cast<long double>(s->img.width) * s->img.height;
++        const long double base = std::ceil(static_cast<long double>(info.size) * sourceArea / allocatedArea);
++        if (!info.size || !std::isfinite(base) || base <= 0 ||
++            base >= static_cast<long double>(std::numeric_limits<uint64_t>::max() - estimated)) {
++            malformed = true; break;
++        }
++        estimated += static_cast<uint64_t>(base);
++        measured = true;
++    }
++    // The iOS consumer reserves a conservative multiplier and actual process
++    // memory headroom. This is not measured GPU utilization or frame cadence.
++    cs_ios_render_budget_publish(measured && !malformed ? estimated : 0,
++                                  R.props.limits.maxImageDimension2D);
++}
++#endif
+ 
+ static constexpr int kDynresPerFrame = 4;
+ static size_t g_preDoneSurfaces = 0;

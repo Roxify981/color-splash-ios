@@ -1,0 +1,89 @@
+--- a/runtime/src/hle/fs.cpp
++++ b/runtime/src/hle/fs.cpp
+@@ -27,6 +27,9 @@
+ #include "../runtime.h"
+ #include "../savestate.h"
+ #include "os_time.h"
++#ifdef PAINTSPLASH_TARGET_IOS
++#include "CSNativeSaveIO.hpp"
++#endif
+ 
+ namespace {
+ 
+@@ -535,6 +538,18 @@
+     }
+     if (status == FS_OK) {
+         BlockingScope b;
++#ifdef PAINTSPLASH_TARGET_IOS
++        const bool writable = of.mode.find_first_of("wa+") != std::string::npos;
++        if (!of.final_host.empty()) {
++            if (!cs_native_save::closeCommit(of.f, of.part, of.final_host, of.failed)) {
++                LOG("[fs] native save commit failed; prior complete save retained");
++                note_save_failure(of.final_host);
++                status = FS_MEDIA_ERROR;
++            }
++        } else if (!cs_native_save::closeFile(of.f, writable, of.failed)) {
++            status = FS_MEDIA_ERROR;
++        }
++#else
+         bool ok = !of.failed && (of.final_host.empty() || (fflush(of.f) == 0 && fsync(fileno(of.f)) == 0));
+         ok = fclose(of.f) == 0 && ok;
+         if (!of.final_host.empty() && ok && rename(of.part.c_str(), of.final_host.c_str()) == 0) {
+@@ -545,6 +560,7 @@
+             note_save_failure(of.final_host);
+             status = FS_MEDIA_ERROR;
+         }
++#endif
+         if (!of.final_host.empty()) {
+             std::lock_guard<std::mutex> lk(g_fs_mutex);
+             g_committing--;
+@@ -753,9 +769,23 @@
+     ret(c, FS_NOT_FOUND);
+     return false;
+ }
+-static void save_flush_files_locked(const std::string& prefix) {
+-    for (auto& kv : g_files)
+-        if (kv.second.path.rfind(prefix, 0) == 0) fflush(kv.second.f);
++static bool save_flush_files_locked(const std::string& prefix) {
++    bool ok = true;
++    for (auto& kv : g_files) {
++        auto& f = kv.second;
++        if (f.path.rfind(prefix, 0) != 0) continue;
++#ifdef PAINTSPLASH_TARGET_IOS
++        if (f.mode.find_first_of("wa+") != std::string::npos &&
++            (f.failed || !cs_native_save::flushDurable(f.f))) {
++            f.failed = true;
++            ok = false;
++            note_save_failure(f.final_host);
++        }
++#else
++        fflush(f.f);
++#endif
++    }
++    return ok;
+ }
+ 
+ HLE(nn_save, SAVEInit) {
+@@ -767,9 +797,9 @@
+ }
+ HLE(nn_save, SAVEShutdown) {
+     std::lock_guard<std::mutex> lk(g_fs_mutex);
+-    save_flush_files_locked("/vol/save");
++    bool ok = save_flush_files_locked("/vol/save");
+     g_save_initialized = false;
+-    ret(c, 0);
++    ret(c, ok ? 0 : (uint32_t)FS_MEDIA_ERROR);
+ }
+ HLE(nn_save, SAVEInitSaveDir) {
+     uint32_t slot;
+@@ -781,8 +811,8 @@
+     uint32_t slot;
+     if (!save_slot_arg(c, 2, slot)) return;
+     std::lock_guard<std::mutex> lk(g_fs_mutex);
+-    save_flush_files_locked(slot == 0xFF ? "/vol/save/common" : "/vol/save/user");
+-    ret(c, 0);
++    bool ok = save_flush_files_locked(slot == 0xFF ? "/vol/save/common" : "/vol/save/user");
++    ret(c, ok ? 0 : (uint32_t)FS_MEDIA_ERROR);
+ }
+ HLE(nn_save, SAVEOpenFile) {
+     uint32_t slot;

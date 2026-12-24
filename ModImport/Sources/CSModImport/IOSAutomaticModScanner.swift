@@ -75,6 +75,23 @@ final class CSIOSAutomaticModScanner: @unchecked Sendable {
         }
     }
 
+    // Explicit native menu actions share the same serial store worker. Never
+    // create a second store/import queue racing an automatic lifecycle scan.
+    func enqueueOperation(_ operation: @escaping (CSModPackStore, CSIOSVerifiedCompatibilityChecker) -> Void,
+                          unavailable: @escaping () -> Void) {
+        queue.async { [self] in
+            guard let localStore = store else { unavailable(); return }
+            operation(localStore, checker)
+        }
+    }
+
+    func scanForExplicitOperation(_ completion: @escaping (Bool) -> Void) {
+        queue.async { [self] in
+            guard let localStore = store else { completion(false); return }
+            completion(performScan(localStore))
+        }
+    }
+
     private func add(scan: UInt64, sourceID: String, name: String,
                      installedID: String? = nil, hash: String? = nil, status: UInt32) -> Bool {
         sourceID.withCString { source in

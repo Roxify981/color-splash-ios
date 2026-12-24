@@ -12,6 +12,21 @@ TABLES = {
 OBJ = re.compile(r'^\[\s*(\d+)\]\s+(.+)$')
 SYMBOL = re.compile(r'^0x[0-9A-Fa-f]+\s+0x[0-9A-Fa-f]+\s+\[\s*(\d+)\]\s+(\S+)\s*$')
 
+def archive_member_matches(provenance, archive):
+    # Normalize the exact archive pathname, not the whole archive(member)
+    # string. Darwin's /var and /private/var (or a temporary symlink) identify
+    # the same file. A similarly named archive, a path prefix, or an absent
+    # member never qualifies as provenance.
+    if not provenance.endswith(')') or '(' not in provenance:
+        return False
+    candidate, member = provenance[:-1].rsplit('(', 1)
+    if not candidate or not pathlib.Path(candidate).is_absolute() or not member or '/' in member or '\\' in member or member in ('.', '..'):
+        return False
+    try:
+        return pathlib.Path(candidate).resolve(strict=True) == archive
+    except (OSError, RuntimeError):
+        return False
+
 def check(path, archive):
     objects={}
     live={name:[] for name in TABLES}
@@ -34,11 +49,12 @@ def check(path, archive):
                 if match and match.group(2) in TABLES:
                     live[match.group(2)].append(int(match.group(1)))
     if arch!="arm64": raise ValueError("link map not for arm64")
-    archive=str(archive.resolve())
+    archive=archive.resolve(strict=True)
+    if not archive.is_file(): raise ValueError("expected generated archive is not a file")
     for name, indices in sorted(live.items()):
         if len(indices)!=1: raise ValueError(f"expected exactly one live {name}")
         provenance=objects.get(indices[0],"")
-        if not provenance.startswith(archive+"("):
+        if not archive_member_matches(provenance, archive):
             raise ValueError(f"{name} did not link from the expected generated archive")
     return len(live)
 

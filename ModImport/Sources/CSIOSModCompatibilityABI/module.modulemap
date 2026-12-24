@@ -3,5 +3,6 @@
 module CSIOSModCompatibilityABI {
     header "../../../Runtime/Mods/CSIOSModCompatibility.h"
     header "../../../Runtime/Mods/CSIOSModCatalog.h"
+    header "../../../Runtime/Mods/CSIOSNativeModProvider.h"
     export *
 }

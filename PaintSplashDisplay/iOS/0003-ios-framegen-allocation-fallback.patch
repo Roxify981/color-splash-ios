@@ -1,0 +1,70 @@
+--- a/runtime/src/vk/vk_device.cpp
++++ b/runtime/src/vk/vk_device.cpp
+@@ -42,6 +42,9 @@
+ #include "savestate.h"
+ #include "vk.h"
+ #include "vk_window.h"
++#if defined(PAINTSPLASH_TARGET_IOS) && defined(CS_IOS_RENDER_TELEMETRY)
++#include "CSIOSRenderTelemetry.h"
++#endif
+ #include "../../third_party/paintsplash_vk/bc_decoder_choice.h"
+ #include "vk_background_checkpoint.h"
+ #include "vk_compile_journal.h"
+@@ -2685,6 +2688,9 @@
+     }
+     if (r.on && r.builtin) rp::set_enabled(true, r.builtinMultiplier);
+     else if (r.on) fg::load(r.cfg);  // logs why if the DLL can't be used
++#if defined(PAINTSPLASH_TARGET_IOS) && defined(CS_IOS_RENDER_TELEMETRY)
++    cs_ios_framegen_set_allocation_failed(false);
++#endif
+     refresh_clock::want(gen_paced());
+     // present mode (FIFO with frame generation) and the display rate hint differ: new swapchain
+     std::lock_guard<std::mutex> wl(g_window_mutex);
+@@ -2716,11 +2722,42 @@
+             vkQueueWaitIdle(R.queue);
+         }
+         if (!rec::enabled()) poll();
+-        std::lock_guard<std::mutex> lk(g_fgq_mutex);  // the present thread is idle
+-        g_fg_sets.clear();
+-        vkResetDescriptorPool(R.device, g_fg_dpool, 0);
+-        destroy_composite();
+-        if (!create_composite(w, h)) return false;
++        bool compositeReady;
++        {
++            std::lock_guard<std::mutex> lk(g_fgq_mutex);  // the present thread is idle
++            g_fg_sets.clear();
++            vkResetDescriptorPool(R.device, g_fg_dpool, 0);
++            destroy_composite();
++            compositeReady = create_composite(w, h);
++        }
++        if (!compositeReady) {
++#if defined(PAINTSPLASH_TARGET_IOS) && defined(CS_IOS_RENDER_TELEMETRY)
++            // A large iPad drawable may exceed the available memory for eight
++            // full-size 4x reprojection history/output buffers. Do not keep
++            // retrying partial allocations and suppressing all real presents.
++            // The prior present jobs and graphics queue have already drained.
++            if (rp::enabled()) {
++                LOG("[ios] reprojection surfaces unavailable; retaining native real-frame presentation");
++                rp::set_enabled(false);
++                rp::destroy();
++                {
++                    std::lock_guard<std::mutex> lk(g_fg_req_mutex);
++                    // Keep a concurrent, newer settings request. Otherwise
++                    // permit an explicit subsequent request to retry.
++                    if (!g_fg_req_pending) g_fg_req = FgRequest{};
++                }
++                refresh_clock::want(false);
++                {
++                    std::lock_guard<std::mutex> wl(g_window_mutex);
++                    request_display_rate(g_sc.window, true);
++                    g_sc.stale = true;
++                }
++                cs_ios_framegen_set_allocation_failed(true);
++                return present_frame();
++            }
++#endif
++            return false;
++        }
+     }
+     // the game's frame interval decides if generated frames fit the display's refresh rate
+     static Clock::time_point last{};

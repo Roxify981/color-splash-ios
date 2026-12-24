@@ -35,9 +35,19 @@ int main(){
     assert(cs_title_replace_controller_glyphs(original,5,rewritten,1,&used,false)==CS_GLYPH_BUFFER_SMALL&&used==7&&cs_title_prompt_replacements()==1);
     const uint16_t rawTag[]={14,0xe000};
     assert(cs_title_replace_controller_glyphs(rawTag,2,rewritten,32,&used,false)==CS_GLYPH_UNCHANGED);
+    const uint16_t msbt[]={'p',0x000e,2,1,4,0xe000,0,0xe000,0x000f,2,1,0xe06c};
+    uint64_t rev=0;
+    assert(cs_title_replace_msbt_controller_glyphs(msbt,12,rewritten,32,&used,&rev,false)==CS_GLYPH_CHANGED&&used==14&&rev==a);
+    for(unsigned j=0;j<7;++j)assert(rewritten[j]==msbt[j]);
+    assert(rewritten[7]=='['&&rewritten[8]=='('&&rewritten[9]==']'&&rewritten[10]==0xf&&rewritten[13]==0xe06c);
+    const uint16_t oddTag[]={0x000e,1,2,3,0,0};
+    assert(cs_title_replace_msbt_controller_glyphs(oddTag,6,rewritten,32,&used,&rev,false)==CS_GLYPH_INVALID);
+    assert(cs_title_replace_msbt_controller_glyphs(rawTag,2,rewritten,32,&used,&rev,false)==CS_GLYPH_INVALID);
+
     auto b=cs_title_prompts_begin(2);assert(b>a);
-    const char* cross=u8"✕";const char* arrow=u8"↑";const char* emoji=u8"🎮";
+    const char* cross="\xe2\x9c\x95";const char* arrow="\xe2\x86\x91";const char* emoji="\xf0\x9f\x8e\xae";
     assert(cs_title_prompts_put(b,0,cross,std::strlen(cross),cross,std::strlen(cross),"xmark.circle",12));
+    const char* circle="\xe2\x97\x8b";assert(cs_title_prompts_put(b,1,circle,std::strlen(circle),circle,std::strlen(circle),nullptr,0));
     assert(cs_title_prompts_put(b,10,arrow,std::strlen(arrow),"[Up]",4,nullptr,0));
     assert(cs_title_prompts_put(b,20,emoji,std::strlen(emoji),"[controller]",12,nullptr,0));
     assert(cs_title_prompts_commit(b));
@@ -47,6 +57,10 @@ int main(){
     const uint16_t ps[]={0xe000};
     assert(cs_title_replace_controller_glyphs(ps,1,rewritten,32,&used,false)==CS_GLYPH_CHANGED&&used==7&&rewritten[1]=='C');
     assert(cs_title_replace_controller_glyphs(ps,1,rewritten,32,&used,true)==CS_GLYPH_CHANGED&&used==1&&rewritten[0]==0x00d7);
+    const uint16_t pairPS[]={0xe000,0xe001};
+    assert(cs_title_replace_msbt_controller_glyphs_with_shapes(pairPS,2,rewritten,32,&used,&rev,CS_GLYPH_SHAPE_CROSS)==CS_GLYPH_CHANGED&&used==9&&rewritten[0]==0xd7&&rewritten[1]=='['&&rewritten[2]=='C');
+    assert(cs_title_replace_msbt_controller_glyphs_with_shapes(pairPS,2,rewritten,32,&used,&rev,CS_GLYPH_SHAPES_ALL)==CS_GLYPH_CHANGED&&used==2&&rewritten[0]==0xd7&&rewritten[1]==0x25cb);
+    assert(cs_title_replace_controller_glyphs_with_shapes(pairPS,2,rewritten,32,&used,CS_GLYPH_SHAPE_CROSS)==CS_GLYPH_CHANGED&&used==9&&rewritten[0]==0xd7);
     auto c=cs_title_prompts_begin(0);assert(c>b);cs_title_prompts_abort(c);assert(!cs_title_prompts_commit(c));
     assert(cs_title_prompts_copy(10,b,&info,text,32,title,32,symbol,32)==CS_PROMPT_OK&&text[0]==0x2191);
     std::atomic<bool> done{false};
@@ -57,6 +71,17 @@ int main(){
         result=cs_title_prompts_copy(1,version,&info,text,32,title,32,symbol,32);
         assert(result==CS_PROMPT_OK||result==CS_PROMPT_STALE);
     }
-    writer.join();cs_title_prompts_clear();
+    writer.join();
+    {
+        std::string huge(4096,'K');
+        auto tx=cs_title_prompts_begin(1);
+        assert(cs_title_prompts_put(tx,0,"K",1,huge.data(),huge.size(),nullptr,0));
+        assert(cs_title_prompts_commit(tx));
+        const uint16_t tooLong[]={0xe000,0xe000};
+        rewritten[0]=0xaaaa;
+        assert(cs_title_replace_controller_glyphs(tooLong,2,rewritten,32,&used,false)==CS_GLYPH_INVALID&&used==0&&rewritten[0]==0xaaaa);
+        assert(cs_title_replace_msbt_controller_glyphs(tooLong,2,rewritten,32,&used,&rev,false)==CS_GLYPH_INVALID&&used==0&&rewritten[0]==0xaaaa);
+    }
+    cs_title_prompts_clear();
     assert(cs_title_prompts_copy(1,0,&info,text,32,title,32,symbol,32)==CS_PROMPT_OK&&!info.bound&&info.source==0);
 }

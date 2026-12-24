@@ -56,6 +56,7 @@ public final class CSModPackStore {
     public let target: CSTitleIdentity
     public let limits: CSImportLimits
     public let installedRoot: URL
+    private let documentsRootOverride: URL? // isolated test fixture only
     private struct Input {
         let record: CSInputRecord
         let read: ((Data) throws -> Void) throws -> Void
@@ -67,8 +68,8 @@ public final class CSModPackStore {
                       installedRoot: appSupport.appendingPathComponent("ColorSplash/ContentPacks", isDirectory: true))
     }
     // Internal for isolated synthetic tests; normal host API uses its app container.
-    init(target: CSTitleIdentity, limits: CSImportLimits, installedRoot: URL) throws {
-        self.target = target; self.limits = limits; self.installedRoot = installedRoot
+    init(target: CSTitleIdentity, limits: CSImportLimits, installedRoot: URL, documentsRootOverride: URL? = nil) throws {
+        self.target = target; self.limits = limits; self.installedRoot = installedRoot; self.documentsRootOverride = documentsRootOverride
         try fm.createDirectory(at: installedRoot, withIntermediateDirectories: true,
                                attributes: [.posixPermissions: 0o700])
     }
@@ -217,7 +218,8 @@ public final class CSModPackStore {
         fileprivate let components: [String]
     }
     private func documentsRoot() throws -> URL {
-        try fm.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        if let fixture = documentsRootOverride { return fixture }
+        return try fm.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
     }
     // Discovery is metadata-only and bounded. It does not import, process,
     // delete, enable, or open other apps' documents. Call on the import worker.
@@ -281,6 +283,54 @@ public final class CSModPackStore {
     }
     public func discard(_ candidate: CSPreparedContentPack) {
         if owns(candidate) { try? fm.removeItem(at: candidate.directory) }
+    }
+    // Actual explicit picker workflow: inspect the already prepared private
+    // data-only stage, never the external source after its transient grant.
+    func assessPreparedContent(_ candidate: CSPreparedContentPack, checker: CSModCompatibilityChecker) throws -> CSCompatibilityDecision {
+        guard owns(candidate), fm.fileExists(atPath: candidate.directory.path) else { throw CSModImportError.ioFailure }
+        return try checker.assess(content: candidate.directory.appendingPathComponent("content", isDirectory: true), for: target)
+    }
+    // A selected compatible pack from another Files provider becomes a normal
+    // app-owned Documents drop. Move this already copied private stage in the
+    // same app filesystem; never change the user's original provider file.
+    // Stable name+data+title identity avoids duplicates on identical reimport.
+    // The actual scanner still validates it and installs immutable overlay data.
+    func adoptPreparedAsDocumentsDrop(_ candidate: CSPreparedContentPack, confirmedTarget: Bool,
+                                      checker: CSModCompatibilityChecker) throws -> String {
+        guard owns(candidate), confirmedTarget, fm.fileExists(atPath: candidate.directory.path) else { throw CSModImportError.confirmationRequired }
+        guard case .compatible = try assessPreparedContent(candidate, checker: checker) else { throw CSModImportError.unsafeAsset }
+        guard try fm.contentsOfDirectory(atPath: candidate.directory.path) == ["content"] else { throw CSModImportError.unsafeAsset }
+        let content = candidate.directory.appendingPathComponent("content", isDirectory: true)
+        let digest = try treeDigest(content)
+        let raw = candidate.name.utf8.filter { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [32,45,95].contains($0) }.prefix(44)
+        let label = String(decoding: raw, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = label.isEmpty ? "Content pack" : label
+        let key = [target.titleID, target.version ?? "", candidate.name, digest].joined(separator: "\0")
+        let suffix = SHA256.hash(data: Data(key.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let folderName = clean + "-" + suffix
+        let docs = try documentsRoot().standardizedFileURL
+        let rootInfo = try docs.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard rootInfo.isDirectory == true, rootInfo.isSymbolicLink != true else { throw CSModImportError.unsafeAsset }
+        let parent = docs.appendingPathComponent("Imported Content Packs", isDirectory: true)
+        if !fm.fileExists(atPath: parent.path) { try makePrivateDirectory(parent) }
+        let parentInfo = try parent.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard parentInfo.isDirectory == true, parentInfo.isSymbolicLink != true else { throw CSModImportError.unsafeAsset }
+        let destination = parent.appendingPathComponent(folderName, isDirectory: true)
+        if fm.fileExists(atPath: destination.path) {
+            let info = try destination.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard info.isDirectory == true, info.isSymbolicLink != true,
+                  try fm.contentsOfDirectory(atPath: destination.path) == ["content"] else { throw CSModImportError.unsafeAsset }
+            let existing = destination.appendingPathComponent("content", isDirectory: true)
+            let existingInfo = try existing.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard existingInfo.isDirectory == true, existingInfo.isSymbolicLink != true,
+                  try treeDigest(existing) == digest, case .compatible = try checker.assess(content: existing, for: target) else {
+                throw CSModImportError.changedDuringRead // never overwrite a user's Files folder
+            }
+            discard(candidate)
+        } else {
+            try fm.moveItem(at: candidate.directory, to: destination)
+        }
+        return Self.stableSourceID(["Imported Content Packs", folderName, "content"].joined(separator: "/"))
     }
     private func treeDigest(_ folder: URL) throws -> String {
         let input = try folderInputs(folder, contentOnly: true)

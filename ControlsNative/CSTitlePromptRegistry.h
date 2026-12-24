@@ -40,11 +40,25 @@ uint32_t cs_title_prompts_copy(uint32_t action,uint64_t expectedRevision,
    UTF-16 title text. Keep unknown glyphs/touch icon untouched. Raw MSBT
    control-tag streams are NOT eligible. No truncation or partial output.
    Generic title font defaults to safe ASCII shape names; use supportedShapes
-   only after the actual title page font has verified native glyph coverage. */
+   only after the actual title page font has verified native glyph coverage.
+   Both transformations reject input or output longer than 4096 UTF-16 units. */
 enum {CS_GLYPH_UNCHANGED=0,CS_GLYPH_CHANGED=1,CS_GLYPH_BUFFER_SMALL=2,CS_GLYPH_INVALID=3};
 uint32_t cs_title_replace_controller_glyphs(const uint16_t *source,size_t units,
     uint16_t *out,size_t capacity,size_t *written,bool supportedShapes);
 uint64_t cs_title_prompt_replacements(void);
+// Explicit native font coverage mask. Call only after verifying the actual
+// font set; omitted symbols use stable readable ASCII names.
+enum {CS_GLYPH_SHAPE_CROSS=1,CS_GLYPH_SHAPE_CIRCLE=2,CS_GLYPH_SHAPE_SQUARE=4,CS_GLYPH_SHAPE_TRIANGLE=8,CS_GLYPH_SHAPES_ALL=15};
+uint32_t cs_title_replace_controller_glyphs_with_shapes(const uint16_t *source,size_t units,
+    uint16_t *out,size_t capacity,size_t *written,uint32_t supportedShapeMask);
+/* Raw MSBT UTF-16 message data (terminator excluded). Preserve tags 0x000E
+   (group/type/byte length/payload) and 0x000F (group/type) byte-exactly.
+   Unknown, touch & unbound glyphs unchanged; reject truncation/odd tag widths.
+   Revision identifies the atomic mapping used for immutable message caching. */
+uint32_t cs_title_replace_msbt_controller_glyphs(const uint16_t *source,size_t units,
+    uint16_t *out,size_t capacity,size_t *written,uint64_t *revision,bool supportedShapes);
+uint32_t cs_title_replace_msbt_controller_glyphs_with_shapes(const uint16_t *source,size_t units,
+    uint16_t *out,size_t capacity,size_t *written,uint64_t *revision,uint32_t supportedShapeMask);
 #ifdef __cplusplus
 }
 #endif

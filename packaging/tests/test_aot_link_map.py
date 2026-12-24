@@ -30,6 +30,20 @@ class MapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaisesRegex(ValueError,"expected generated archive"):
                 M.check(*self.fixture(d,provider=False))
+    def test_symlink_lexical_alias(self):
+        # On Apple temporary dirs commonly spell /var in one path and
+        # /private/var in another. Exercise the same case portably.
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);real=root/"physical";real.mkdir();alias=root/"alias";alias.symlink_to(real,target_is_directory=True)
+            file,archive=self.fixture(alias)
+            self.assertEqual(M.check(file,archive.resolve()),5)
+    def test_no_prefix_or_missing_member(self):
+        with tempfile.TemporaryDirectory() as d:
+            file,archive=self.fixture(d);original=file.read_text()
+            for which in (str(archive)+"-other.a(table.o)",str(archive)+"()",str(archive)+"(table.o)garbage",str(archive)+"(../table.o)"):
+                file.write_text(original.replace(str(archive)+"(table.o)",which))
+                with self.assertRaisesRegex(ValueError,"expected generated archive"):
+                    M.check(file,archive)
     def test_wrong_arch(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaisesRegex(ValueError,"arm64"):

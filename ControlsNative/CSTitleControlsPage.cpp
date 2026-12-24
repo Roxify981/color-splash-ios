@@ -15,8 +15,14 @@ std::string shortLabel(const std::string& s,size_t max){
     while(e>0&&(static_cast<unsigned char>(s[e])&0xc0)==0x80)--e;
     return s.substr(0,e)+"...";
 }
-std::string primaryBinding(const std::string& s,size_t count){
-    if(!count||s.empty())return "Unbound";
+std::string primaryBinding(const std::string& raw,size_t count){
+    if(!count||raw.empty())return "Unbound";
+    // Verified title has universal Cross, other PS shapes only in one
+    // stock font. The generic native Settings pane keeps readable labels.
+    std::string s=raw;
+    if(s=="\xe2\x9c\x95")s="\xc3\x97";
+    else if(s=="\xe2\x97\x8b")s="Circle";else if(s=="\xe2\x96\xa1")s="Square";else if(s=="\xe2\x96\xb3")s="Triangle";
+    else if(s=="\xe2\x86\x91")s="Up";else if(s=="\xe2\x86\x93")s="Down";else if(s=="\xe2\x86\x90")s="Left";else if(s=="\xe2\x86\x92")s="Right";
     std::string more=count>1?" +"+std::to_string(count-1):"";
     if(more.size()>=31)more=" +more";
     return shortLabel(s,31-more.size())+more;
@@ -183,7 +189,7 @@ ControlPagePresentation TitleControlsPage::presentation()const{
     if(view_==View::touch){
         p.detail=std::string(row.visible?"On":"Off")+" X"+percent(row.x)+" Y"+percent(row.y)+" Size"+std::to_string(static_cast<int>(std::lround(row.diameter)));
         const char* f=field_==Field::x?"X":field_==Field::y?"Y":"Size";
-        p.labels={row.visible?"Hide":"Show",std::string("Field: ")+f,adjusting_?"Done":"Adjust",adjusting_?"−":"Previous",adjusting_?"+":"Next",adjusting_?"Done":"Back"};
+        p.labels={row.visible?"Hide":"Show",std::string("Field: ")+f,adjusting_?"Done":"Adjust",adjusting_?"-":"Previous",adjusting_?"+":"Next",adjusting_?"Done":"Back"};
     }else{
         p.detail=view_==View::keyboard?primaryBinding(row.keyboard,row.keyboardCount):primaryBinding(row.controller,row.controllerCount);p.labels={"Replace","Add","Clear","Previous","Next","Back"};
     }

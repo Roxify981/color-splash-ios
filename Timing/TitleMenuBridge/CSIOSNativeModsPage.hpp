@@ -31,6 +31,10 @@ public:
     // serialized dialog owner, immediately before query/action (never reenter
     // TitleModActions synchronously during an accepted backend call).
     virtual void drainCompletions() noexcept {}
+    // Do not enable unsupported explicit actions merely because a catalog is live.
+    virtual bool canImportFiles() const noexcept { return true; }
+    virtual bool canImportDiscovered(ModId) const noexcept { return true; }
+    virtual bool canConvert(ModId) const noexcept { return true; }
 };
 
 // One guest-dialog owner; the authoritative TitleModActions instance must be

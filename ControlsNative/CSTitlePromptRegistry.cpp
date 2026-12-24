@@ -9,7 +9,7 @@
 #include <vector>
 
 namespace {
-constexpr size_t maxFieldBytes=4096;
+constexpr size_t maxFieldBytes=4096,maxOutputUnits=4096;
 std::atomic<uint64_t> glyphReplacements{0};
 struct Entry {bool bound=false;std::vector<uint16_t> text,title;std::string symbol;};
 struct Snapshot {uint64_t revision=0;uint32_t source=0;std::array<Entry,CS_TITLE_PROMPT_COUNT> rows;};
@@ -92,15 +92,15 @@ int controllerAction(uint16_t c){
         case 0xe045:return 8;case 0xe046:return 9;default:return -1;
     }
 }
-std::u16string safeLabel(const Entry& e,bool shapes){
+std::u16string safeLabel(const Entry& e,uint32_t shapes){
     // Native keyboard/title-safe strings are ASCII. The public title input
     // glyph path knows the four PS shapes; unsupported generic fonts get names.
     if(e.title.size()==1){
         switch(e.title[0]){
-            case 0x2715:return shapes?u"\u00d7":u"[Cross]";
-            case 0x25cb:return shapes?u"\u25cb":u"[Circle]";
-            case 0x25a1:return shapes?u"\u25a1":u"[Square]";
-            case 0x25b3:return shapes?u"\u25b3":u"[Triangle]";
+            case 0x2715:return (shapes&CS_GLYPH_SHAPE_CROSS)?u"\u00d7":u"[Cross]";
+            case 0x25cb:return (shapes&CS_GLYPH_SHAPE_CIRCLE)?u"\u25cb":u"[Circle]";
+            case 0x25a1:return (shapes&CS_GLYPH_SHAPE_SQUARE)?u"\u25a1":u"[Square]";
+            case 0x25b3:return (shapes&CS_GLYPH_SHAPE_TRIANGLE)?u"\u25b3":u"[Triangle]";
         }
     }
     std::u16string out;
@@ -108,9 +108,9 @@ std::u16string safeLabel(const Entry& e,bool shapes){
     return out;
 }
 }
-extern "C" uint32_t cs_title_replace_controller_glyphs(const uint16_t* source,size_t units,
-    uint16_t* out,size_t capacity,size_t* written,bool shapes){
-    if(!written||(!source&&units)||units>4096)return CS_GLYPH_INVALID;
+extern "C" uint32_t cs_title_replace_controller_glyphs_with_shapes(const uint16_t* source,size_t units,
+    uint16_t* out,size_t capacity,size_t* written,uint32_t shapes){
+    if(!written||(!source&&units)||units>4096||shapes&~CS_GLYPH_SHAPES_ALL)return CS_GLYPH_INVALID;
     *written=0;
     // Validate plain resolved text. Raw tag/control streams require their own
     // format-aware title callback and cannot be blindly rewritten.
@@ -123,8 +123,12 @@ extern "C" uint32_t cs_title_replace_controller_glyphs(const uint16_t* source,si
         const uint16_t c=source[i];const int a=controllerAction(c);
         if(a>=0&&state.current.rows[static_cast<size_t>(a)].bound){
             const auto label=safeLabel(state.current.rows[static_cast<size_t>(a)],shapes);
-            if(!label.empty()){modified+=label;++changed;continue;}
+            if(!label.empty()){
+                if(label.size()>maxOutputUnits-modified.size())return CS_GLYPH_INVALID;
+                modified+=label;++changed;continue;
+            }
         }
+        if(modified.size()==maxOutputUnits)return CS_GLYPH_INVALID;
         modified.push_back(static_cast<char16_t>(c));
     }
     if(!changed)return CS_GLYPH_UNCHANGED;
@@ -133,4 +137,53 @@ extern "C" uint32_t cs_title_replace_controller_glyphs(const uint16_t* source,si
     std::copy(modified.begin(),modified.end(),out);glyphReplacements.fetch_add(changed,std::memory_order_relaxed);
     return CS_GLYPH_CHANGED;
 }
+extern "C" uint32_t cs_title_replace_controller_glyphs(const uint16_t* source,size_t units,
+    uint16_t* out,size_t capacity,size_t* written,bool shapes){
+    return cs_title_replace_controller_glyphs_with_shapes(source,units,out,capacity,written,shapes?CS_GLYPH_SHAPES_ALL:0);
+}
 extern "C" uint64_t cs_title_prompt_replacements(){return glyphReplacements.load(std::memory_order_relaxed);}
+
+extern "C" uint32_t cs_title_replace_msbt_controller_glyphs_with_shapes(const uint16_t* source,size_t units,
+    uint16_t* out,size_t capacity,size_t* written,uint64_t* revision,uint32_t shapes){
+    if(!written||!revision||(!source&&units)||units>4096||shapes&~CS_GLYPH_SHAPES_ALL)return CS_GLYPH_INVALID;
+    *written=0;*revision=0;
+    std::lock_guard<std::mutex> l(state.lock);*revision=state.current.revision;
+    if(!state.current.source)return CS_GLYPH_UNCHANGED;
+    std::u16string modified;modified.reserve(units);
+    bool changed=false;
+    for(size_t i=0;i<units;){
+        const uint16_t c=source[i];
+        if(c==0)return CS_GLYPH_INVALID;
+        if(c==0x000e||c==0x000f){
+            size_t span;
+            if(c==0x000e){
+                if(units-i<4 || (source[i+3]&1))return CS_GLYPH_INVALID;
+                span=4u+source[i+3]/2u;
+            }else span=3;
+            if(span>units-i||span>maxOutputUnits-modified.size())return CS_GLYPH_INVALID;
+            for(size_t j=0;j<span;++j)modified.push_back(static_cast<char16_t>(source[i+j]));
+            i+=span;continue;
+        }
+        ++i;
+        const int a=controllerAction(c);
+        if(a>=0&&state.current.rows[static_cast<size_t>(a)].bound){
+            const auto label=safeLabel(state.current.rows[static_cast<size_t>(a)],shapes);
+            if(!label.empty()){
+                if(label.size()>maxOutputUnits-modified.size())return CS_GLYPH_INVALID;
+                modified+=label;changed=true;continue;
+            }
+        }
+        if(modified.size()==maxOutputUnits)return CS_GLYPH_INVALID;
+        modified.push_back(static_cast<char16_t>(c));
+    }
+    if(!changed)return CS_GLYPH_UNCHANGED;
+    *written=modified.size();
+    if(!out||capacity<modified.size())return CS_GLYPH_BUFFER_SMALL;
+    std::copy(modified.begin(),modified.end(),out);
+    return CS_GLYPH_CHANGED;
+}
+
+extern "C" uint32_t cs_title_replace_msbt_controller_glyphs(const uint16_t* source,size_t units,
+    uint16_t* out,size_t capacity,size_t* written,uint64_t* revision,bool shapes){
+    return cs_title_replace_msbt_controller_glyphs_with_shapes(source,units,out,capacity,written,revision,shapes?CS_GLYPH_SHAPES_ALL:0);
+}
