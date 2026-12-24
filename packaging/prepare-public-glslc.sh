@@ -24,7 +24,7 @@ installer="$out/installer/$base.app/Contents/MacOS/$base"
 "$installer" --root "$out/sdk" --accept-licenses --default-answer --confirm-command install com.lunarg.vulkan.core copy_only=1
 [[ -d "$out/sdk/macOS/bin" && -x "$out/sdk/macOS/bin/glslc" ]] || { echo 'Verified SDK did not install expected host glslc'; exit 1; }
 shaderc="$out/sdk/macOS/bin/glslc"
-xcrun lipo -verify_arch "$(uname -m)" "$shaderc"
+xcrun lipo "$shaderc" -verify_arch "$(uname -m)"
 # Scope the SDK dynamic-library search to this host tool only, not Xcode or
 # the eventual device executable. Do not install SDK libraries system-wide.
 mkdir -m 700 "$out/tool-bin"

@@ -30,7 +30,7 @@ public struct KeyboardChord: Codable, Equatable {
     init(hid:Int,modifiers:UInt,label:String) {self.hid=hid;self.modifiers=modifiers;self.label=label}
     @MainActor static func modifierBits(_ k:UIKey)->UInt {
         let all:UIKeyModifierFlags = [.shift,.control,.alternate,.command,.alphaShift]
-        return k.modifierFlags.intersection(all).rawValue
+        return UInt(truncatingIfNeeded:k.modifierFlags.intersection(all).rawValue)
     }
     public var isModifier:Bool {(224...231).contains(hid)}
     @MainActor public func matches(_ key:UIKey)->Bool {hid==Int(key.keyCode.rawValue) && modifiers==Self.modifierBits(key)}
