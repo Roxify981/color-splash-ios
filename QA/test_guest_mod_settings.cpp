@@ -3,6 +3,7 @@
 #include "CSTitleModActions.hpp"
 #include "CSModOverlay.hpp"
 #include <cassert>
+#include "CSTempFixture.hpp"
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -35,8 +36,7 @@ struct FixtureTarget final : NativeModTarget {
     }
 };
 int main() {
-    char name[]="/tmp/cs-qamods-XXXXXXXX";char* tmp=mkdtemp(name);assert(tmp);
-    fsys::path root(tmp), base=root/"base"/"field"/"texture.data", packs=root/"packs";
+    fsys::path root=csqa::temporaryFixture("cs-qamods"), base=root/"base"/"field"/"texture.data", packs=root/"packs";
     const std::string key="field/texture.data";
     writeFixture(base,"base");writeFixture(packs/"low"/"content"/key,"low");writeFixture(packs/"high"/"content"/key,"high");
     FixtureTarget target(packs); TitlePageGate gate; TitleModActions menu(target,gate);

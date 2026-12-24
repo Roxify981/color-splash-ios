@@ -3,6 +3,7 @@
 #include "CSModDiscovery.hpp"
 #include "CSAutoModPolicy.hpp"
 #include <cassert>
+#include "../../QA/CSTempFixture.hpp"
 #include <cstdlib>
 #include <iostream>
 using namespace colorsplash;
@@ -19,7 +20,7 @@ struct FakeConverter final : ModDataConverter {
     bool validateOutput(const ModConversionRequest &,const std::vector<std::uint8_t> &bytes) const override {return bytes.size()==5&&bytes.back()==42;}
 };
 int main() {
-    char tmp[]="/tmp/cs_mod_test_XXXXXX"; assert(::mkdtemp(tmp)); fs::path dir(tmp), root=dir/"packs"; fs::create_directory(root);
+    fs::path dir=csqa::temporaryFixture("cs_mod_test"), root=dir/"packs"; fs::create_directory(root);
     auto a=pack("a"), b=pack("b",'b');
     put(root/"a/content/Foo/One.bfres","a"); put(root/"a/content/Foo/Two.bfres","a2");
     put(root/"b/content/foo/one.BFRES","b"); put(root/"b/content/foo/Three.bfres","b3");

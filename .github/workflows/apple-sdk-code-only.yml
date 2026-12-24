@@ -69,6 +69,7 @@ jobs:
           path: deps/libarchive
           persist-credentials: false
       - name: Verify Apple device SDK and Metal tools
+        id: sdk_tools
         shell: bash
         run: |
           set -euo pipefail
@@ -79,25 +80,36 @@ jobs:
             xcrun --sdk iphoneos metal --version
           fi
       - name: Apply the actual iOS source patches to the disposable pinned checkout
+        id: prepare_public
         shell: bash
         run: bash packaging/prepare-code-only-upstream.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/deps/paintsplash"
       - name: Portable source tests against real public controller header
+        id: portable_tests
         shell: bash
         env:
           PAINT_SPLASH_INPUT_INCLUDE: ${{ github.workspace }}/deps/paintsplash/runtime/src
         run: bash test-portable.sh
       - name: Verify actual generated static table archive and original toy device link
+        id: aot_fixture
+        if: ${{ !cancelled() && steps.sdk_tools.outcome == 'success' && steps.prepare_public.outcome == 'success' }}
         shell: bash
         run: bash packaging/apple-aot-fixture.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/deps/paintsplash" "$RUNNER_TEMP/cs-toy-aot"
       - name: Build a minimal actual iPhoneOS libarchive dependency
+        id: archive_device
+        if: ${{ !cancelled() && steps.sdk_tools.outcome == 'success' && steps.prepare_public.outcome == 'success' }}
         shell: bash
         run: bash packaging/build-libarchive-sdk-smoke.sh "$GITHUB_WORKSPACE/deps/libarchive" "$RUNNER_TEMP/cs-archive-sdk"
       - name: Compile and link code-only samples against physical device SDK
+        id: device_smoke
+        if: ${{ !cancelled() && steps.sdk_tools.outcome == 'success' && steps.prepare_public.outcome == 'success' }}
         shell: bash
         env:
           CS_ARCHIVE_HEADERS: ${{ github.workspace }}/deps/libarchive/libarchive
-          CS_ARCHIVE_LIBRARY: ${{ runner.temp }}/cs-archive-sdk/libarchive.a
         run: |
+          # A failed archive build must not conceal independent SDK source diagnostics.
+          if [[ -f "$RUNNER_TEMP/cs-archive-sdk/libarchive.a" ]]; then
+            export CS_ARCHIVE_LIBRARY="$RUNNER_TEMP/cs-archive-sdk/libarchive.a"
+          fi
           bash packaging/apple-sdk-smoke.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/deps/paintsplash" \
             "$GITHUB_WORKSPACE/deps/Vulkan-Headers/include" "$GITHUB_WORKSPACE/deps/volk" "$GITHUB_WORKSPACE/deps/VMA/include" "$GITHUB_WORKSPACE/deps/SDL/include" "$RUNNER_TEMP/cs-sdk-smoke"
       # No title dump, generated proprietary code, signing credentials, icon,

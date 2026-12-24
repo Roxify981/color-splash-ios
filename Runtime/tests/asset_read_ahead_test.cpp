@@ -1,6 +1,7 @@
 #include "CSAssetReadAhead.hpp"
 #include <cassert>
 #include <chrono>
+#include "../../QA/CSTempFixture.hpp"
 #include <cstdlib>
 #include <iostream>
 using Cache = colorsplash::AssetReadAhead;
@@ -9,9 +10,7 @@ using namespace std::chrono_literals;
 static void put(const fs::path &p, const std::string &s) { std::ofstream(p, std::ios::binary) << s; }
 static std::string text(const Cache::Result &r) { assert(r.status == Cache::Status::ready && r.bytes); return {r.bytes->begin(), r.bytes->end()}; }
 int main() {
-    char dir[] = "/tmp/cs_asset_test_XXXXXX";
-    assert(::mkdtemp(dir));
-    const fs::path base(dir), root(base / "bundle"); fs::create_directory(root); fs::create_directory(root/"nested");
+    const fs::path base=csqa::temporaryFixture("cs_asset_test"), root(base / "bundle"); fs::create_directory(root); fs::create_directory(root/"nested");
     put(root/"a","aaaa"); put(root/"b","bbbb"); put(root/"c","cccc"); put(root/"empty","");
     put(root/"large","0123456789"); put(root/"nested/d","d"); put(base/"outside","private fixture");
     fs::create_symlink(base/"outside",root/"escape");
