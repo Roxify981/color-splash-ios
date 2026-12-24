@@ -20,7 +20,12 @@ inline std::filesystem::path temporaryFixture(const char* prefix){
             // owner-only before populating it; never claim an existing path.
             fs::permissions(path,fs::perms::owner_all,fs::perm_options::replace,ec);
             if(ec){std::error_code ignored;fs::remove(path,ignored);throw std::system_error(ec,"fixture permissions");}
-            return path;
+            // Resolvers intentionally publish canonical physical paths. Darwin
+            // temp_directory_path() commonly starts with /var while canonical
+            // paths start with /private/var; preserve exact equality tests.
+            auto physical=fs::canonical(path,ec);
+            if(ec){std::error_code ignored;fs::remove(path,ignored);throw std::system_error(ec,"fixture canonical directory");}
+            return physical;
         }
         if(ec&&ec!=std::errc::file_exists)throw std::system_error(ec,"fixture directory");
     }

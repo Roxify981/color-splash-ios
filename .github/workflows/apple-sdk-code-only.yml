@@ -2,6 +2,11 @@
 name: Code-only iPhoneOS SDK smoke
 on:
   workflow_dispatch:
+    inputs:
+      focused_controls_and_portable:
+        description: 'Only rerun the corrected controls + portable tests; previous native/AOT/archive/mod SDK stages are not rerun'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -90,11 +95,13 @@ jobs:
         run: bash test-portable.sh
       - name: Verify actual generated static table archive and original toy device link
         id: aot
+        if: ${{ !inputs.focused_controls_and_portable }}
         continue-on-error: true
         shell: bash
         run: bash packaging/apple-aot-fixture.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/deps/paintsplash" "$RUNNER_TEMP/cs-toy-aot"
       - name: Compile actual native iPhoneOS source and link original device probe
         id: native
+        if: ${{ !inputs.focused_controls_and_portable }}
         continue-on-error: true
         shell: bash
         env:
@@ -109,11 +116,12 @@ jobs:
         run: bash packaging/apple-swift-controls-smoke.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/cs-swift-controls-smoke"
       - name: Build a minimal actual iPhoneOS libarchive dependency
         id: archive
+        if: ${{ !inputs.focused_controls_and_portable }}
         continue-on-error: true
         shell: bash
         run: bash packaging/build-libarchive-sdk-smoke.sh "$GITHUB_WORKSPACE/deps/libarchive" "$RUNNER_TEMP/cs-archive-sdk"
       - name: Compile real Swift mod scanner and link original archive probe
-        if: ${{ steps.archive.outcome == 'success' }}
+        if: ${{ !inputs.focused_controls_and_portable && steps.archive.outcome == 'success' }}
         id: mods
         continue-on-error: true
         shell: bash
@@ -128,6 +136,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         env:
+          FOCUSED: ${{ inputs.focused_controls_and_portable }}
           PORTABLE: ${{ steps.portable.outcome }}
           AOT: ${{ steps.aot.outcome }}
           NATIVE: ${{ steps.native.outcome }}
@@ -136,6 +145,11 @@ jobs:
           MODS: ${{ steps.mods.outcome }}
         run: |
           printf 'Portable=%s AOT=%s native=%s controls=%s archive=%s mods=%s\n' "$PORTABLE" "$AOT" "$NATIVE" "$SWIFT_CONTROLS" "$ARCHIVE" "$MODS"
-          for result in "$PORTABLE" "$AOT" "$NATIVE" "$SWIFT_CONTROLS" "$ARCHIVE" "$MODS"; do test "$result" = success || exit 1; done
+          if [[ "$FOCUSED" == true ]]; then
+            echo 'Focused retry: only portable and Swift controls are required; other previous device SDK stages are not claimed as rerun.'
+            test "$PORTABLE" = success && test "$SWIFT_CONTROLS" = success
+          else
+            for result in "$PORTABLE" "$AOT" "$NATIVE" "$SWIFT_CONTROLS" "$ARCHIVE" "$MODS"; do test "$result" = success || exit 1; done
+          fi
       # No title data, private native hooks, generated proprietary code, signing
       # credentials, icon, release, cache, IPA, artifact upload or game execution.

@@ -43,7 +43,22 @@ int main() {
     auto magic=pack("magic"); put(root/"magic/content/file.dat",std::string("\x7f" "ELF",4)); assert(!overlays.activate({magic}).success);
     auto tomb=pack("tomb"); put(root/"tomb/content/.deleted_file",""); assert(!overlays.activate({tomb}).success);
     auto symlink=pack("symlink"); fs::create_directories(root/"symlink/content"); fs::create_symlink(root/"a/content/Foo/One.bfres",root/"symlink/content/link.dat"); assert(!overlays.activate({symlink}).success);
-    auto collide=pack("collision"); put(root/"collision/content/FILE.dat","x"); put(root/"collision/content/file.DAT","y"); assert(!overlays.activate({collide}).success);
+    auto collide=pack("collision"); put(root/"collision/content/FILE.dat","x"); put(root/"collision/content/file.DAT","y");
+    // Do not mistake a case-insensitive host volume's two spellings of one
+    // physical file for two entries. When both entries exist, rejection is
+    // still mandatory; when the host coalesces them, both guest spellings
+    // must select the one real resource, never a duplicate or stale version.
+    std::vector<fs::path> physicalCollision;
+    for(const auto &e:fs::directory_iterator(root/"collision/content")) if(modLower(e.path().filename().string())=="file.dat") physicalCollision.push_back(e.path());
+    assert(modLower("FILE.dat")==modLower("file.DAT")&&(physicalCollision.size()==1||physicalCollision.size()==2));
+    if(physicalCollision.size()==2) {
+        assert(!overlays.activate({collide}).success);
+    } else {
+        assert(overlays.activate({collide}).success);auto single=overlays.snapshot();
+        assert(single->directoryEntries("").size()==1&&single->file("FILE.DAT")==physicalCollision.front()&&single->file("file.dat")==physicalCollision.front());
+        std::ifstream resource(*single->file("file.dat"));std::string content;std::getline(resource,content);assert(content=="y");
+        assert(overlays.activate({}).success&&overlays.snapshot()->active.empty());
+    }
     auto shape=pack("shape"); put(root/"shape/content/foo","x"); assert(!overlays.activate({a,shape}).success);
     assert(!overlays.snapshot()->file("foo/one.bfres"));
     ModLimits limits; limits.maxBytesPerPack=2; limits.maxFileBytes=1; ModOverlay limited(root,{"000500001f600b00",0},limits); assert(!limited.activate({a}).success);
@@ -76,10 +91,24 @@ int main() {
     put(docs/"whatever/one.ZIP","archive fixture"); put(docs/"anything/another.rar","archive fixture"); put(docs/"last.7z","archive fixture");
     fs::create_directory_symlink(root,docs/"outside");
     put(docs/"ambiguous/Content/a","a");put(docs/"ambiguous/content/b","b");
+    std::vector<fs::path> physicalContent;
+    for(const auto &e:fs::directory_iterator(docs/"ambiguous")) if(e.is_directory()&&modLower(e.path().filename().string())=="content") physicalContent.push_back(e.path());
+    assert(physicalContent.size()==1||physicalContent.size()==2);
+    const bool actualAmbiguity=physicalContent.size()==2;
     auto found=discoverModCandidates(docs,{"000500001f600b00",0});
-    assert(found.complete && found.candidates.size()==5 && found.ambiguous==1 && found.skippedLinks==1);
-    unsigned folders=0,archives=0,mismatches=0;for(auto &item:found.candidates) { if(item.kind==ModCandidateKind::folder) ++folders;else ++archives; if(item.titleMismatch) ++mismatches; }
-    assert(folders==2&&archives==3&&mismatches==1);
+    // Two distinct content folders are genuinely ambiguous and skipped. A
+    // case-insensitive host physically creating one content folder must
+    // discover exactly one ordinary candidate at the actual stored path.
+    assert(found.complete && found.candidates.size()==(actualAmbiguity?5u:6u) && found.ambiguous==(actualAmbiguity?1u:0u) && found.skippedLinks==1);
+    unsigned folders=0,archives=0,mismatches=0,atAmbiguous=0;
+    for(auto &item:found.candidates) {
+        if(item.kind==ModCandidateKind::folder) ++folders;else ++archives;
+        if(item.titleMismatch) ++mismatches;
+        if(item.sourceWithinScope==fs::path("ambiguous")) {
+            ++atAmbiguous;assert(!actualAmbiguity&&item.kind==ModCandidateKind::folder&&item.contentWithinScope==physicalContent.front().lexically_relative(docs));
+        }
+    }
+    assert(folders==(actualAmbiguity?2u:3u)&&archives==3&&mismatches==1&&atAmbiguous==(actualAmbiguity?0u:1u));
     auto small=discoverModCandidates(docs,{"000500001f600b00",0},{2,64,10}); assert(!small.complete);
     assert(!discoverModCandidates(docs/"outside",{"000500001f600b00",0}).complete);
     fs::remove_all(dir); std::cout<<"Mod overlay and conversion identity checks passed.\n";

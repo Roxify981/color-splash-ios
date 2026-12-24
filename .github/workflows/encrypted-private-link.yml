@@ -116,10 +116,8 @@ jobs:
           ref: 1d8f600fd424278486eade7ed3e877c99f0846b1
           path: deps/VMA
           persist-credentials: false
-      - name: Prepare verified public toolchain and MoltenVK/FFmpeg inputs
+      - name: Prepare verified public age and iPhoneOS MoltenVK inputs
         shell: bash
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
           set -euo pipefail
           umask 077
@@ -140,12 +138,54 @@ jobs:
           printf '%s  %s\n' b5d947b1660e6e9fed40b9cd2387e160aaab9e80b775c0cef7e14059405178c1 "$d/MoltenVK-ios.tar" | shasum -a 256 -c -
           tar -xf "$d/MoltenVK-ios.tar" -C "$d" MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework
           python3 -B packaging/check_mvk_xcframework.py "$d/MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework" --deployment 15.0
+      - name: Provision and test exact official public host glslc
+        shell: bash
+        run: bash packaging/prepare-public-glslc.sh "$RUNNER_TEMP/cs-public-host-glslc"
+      - name: Derive precise public FFmpeg SDK cache identity
+        id: ffmpeg_identity
+        shell: bash
+        env:
+          RECIPE_HASH: ${{ hashFiles('packaging/build-ios-ffmpeg.sh', 'packaging/check-public-ffmpeg-cache.py', 'Runtime/cmake/check_ios_archive.py') }}
+        run: |
+          set -euo pipefail
+          [[ "$RECIPE_HASH" =~ ^[0-9a-f]{64}$ ]]
+          sdk_hash=$( { xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; uname -m; printf '%s\n' arm64-apple-ios15.0; } | shasum -a 256 | awk '{print $1}' )
+          [[ "$sdk_hash" =~ ^[0-9a-f]{64}$ ]]
+          printf 'sdk=%s\nrecipe=%s\nkey=cs-public-ffmpeg-ios-v1-%s-%s-ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da\n' "$sdk_hash" "$RECIPE_HASH" "$sdk_hash" "$RECIPE_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore public FFmpeg decoder closure only
+        id: ffmpeg_cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ runner.temp }}/cs-public-ffmpeg-cache
+          key: ${{ steps.ffmpeg_identity.outputs.key }}
+      - name: Build verified public iPhoneOS FFmpeg decoder on exact cache miss
+        if: ${{ steps.ffmpeg_cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        env:
+          RECIPE_HASH: ${{ steps.ffmpeg_identity.outputs.recipe }}
+          SDK_HASH: ${{ steps.ffmpeg_identity.outputs.sdk }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/cs-public-link-deps"
+          test ! -e "$RUNNER_TEMP/cs-public-ffmpeg-cache"
           curl -fL --silent --show-error -o "$d/ffmpeg-9.0.3.tar.xz" https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz
           printf '%s  %s\n' ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da "$d/ffmpeg-9.0.3.tar.xz" | shasum -a 256 -c -
           tar -xJf "$d/ffmpeg-9.0.3.tar.xz" -C "$d"
-          if ! command -v glslc >/dev/null; then brew install shaderc; fi
-          glslc --version
           bash packaging/build-ios-ffmpeg.sh "$GITHUB_WORKSPACE" "$d/ffmpeg-9.0.3" "$RUNNER_TEMP/cs-device-ffmpeg"
+          python3 -B packaging/check-public-ffmpeg-cache.py create "$RUNNER_TEMP/cs-public-ffmpeg-cache" --recipe "$RECIPE_HASH" --sdk "$SDK_HASH" --source-install "$RUNNER_TEMP/cs-device-ffmpeg/install"
+      - name: Verify exact public FFmpeg closure and device archive architecture
+        shell: bash
+        env:
+          RECIPE_HASH: ${{ steps.ffmpeg_identity.outputs.recipe }}
+          SDK_HASH: ${{ steps.ffmpeg_identity.outputs.sdk }}
+        run: python3 -B packaging/check-public-ffmpeg-cache.py verify "$RUNNER_TEMP/cs-public-ffmpeg-cache" --recipe "$RECIPE_HASH" --sdk "$SDK_HASH"
+      - name: Save verified public-only FFmpeg closure BEFORE any private ciphertext or key
+        if: ${{ steps.ffmpeg_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ${{ runner.temp }}/cs-public-ffmpeg-cache
+          key: ${{ steps.ffmpeg_identity.outputs.key }}
       - name: Apply all reviewed public native patches before handling ciphertext
         shell: bash
         run: bash packaging/prepare-public-binary-link-upstream.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/deps/paintsplash"
@@ -200,7 +240,7 @@ jobs:
           CS_IOS_VOLK_SRC: ${{ github.workspace }}/deps/volk
           CS_IOS_VULKAN_HEADERS_SRC: ${{ github.workspace }}/deps/Vulkan-Headers
           CS_IOS_VMA_SRC: ${{ github.workspace }}/deps/VMA
-          CS_IOS_FFMPEG_INSTALL: ${{ runner.temp }}/cs-device-ffmpeg/install
+          CS_IOS_FFMPEG_INSTALL: ${{ runner.temp }}/cs-public-ffmpeg-cache
           APP_BUNDLE_ID: ${{ inputs.bundle_id }}
           CS_LINK_ALLOW_ENCRYPTED_DIAGNOSTICS: ${{ inputs.return_encrypted_diagnostics }}
         run: |

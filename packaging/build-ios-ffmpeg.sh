@@ -24,12 +24,15 @@ mkdir -m 700 "$out/build" "$out/install"
 printf '#!/usr/bin/env bash\nexec %q -target %q -isysroot %q "$@"\n' "$clang" "arm64-apple-ios$minimum" "$sdk" > "$out/device-clang"
 chmod 700 "$out/device-clang"
 cd "$out/build"
-asm=(); if [[ "${CS_FFMPEG_DISABLE_ASM:-0}" == 1 ]]; then asm=(--disable-asm); fi
-"$src/configure" --prefix="$out/install" --enable-cross-compile --target-os=darwin --arch=aarch64 \
-  --cc="$out/device-clang" --ld="$out/device-clang" --ar="$ar" --ranlib="$ranlib" --nm="$nm" --strip="$strip" \
-  --enable-static --disable-shared --enable-pic --disable-autodetect --disable-programs --disable-doc --disable-debug \
-  --disable-network --disable-avdevice --disable-avfilter --disable-avformat --disable-swscale --disable-swresample \
-  --disable-everything --enable-decoder=h264,webp,aac --disable-hwaccels --disable-gpl --disable-nonfree "${asm[@]}"
+# macOS's system Bash 3.2 treats an empty array as unset under nounset.
+# Build the always-nonempty configure argv first, then append the optional flag.
+configure_args=(--prefix="$out/install" --enable-cross-compile --target-os=darwin --arch=aarch64
+  --cc="$out/device-clang" --ld="$out/device-clang" --ar="$ar" --ranlib="$ranlib" --nm="$nm" --strip="$strip"
+  --enable-static --disable-shared --enable-pic --disable-autodetect --disable-programs --disable-doc --disable-debug
+  --disable-network --disable-avdevice --disable-avfilter --disable-avformat --disable-swscale --disable-swresample
+  --disable-everything --enable-decoder=h264,webp,aac --disable-hwaccels --disable-gpl --disable-nonfree)
+if [[ "${CS_FFMPEG_DISABLE_ASM:-0}" == 1 ]]; then configure_args+=(--disable-asm); fi
+"$src/configure" "${configure_args[@]}"
 make -j "$jobs"
 make install
 for lib in avcodec avutil; do

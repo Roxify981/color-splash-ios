@@ -81,7 +81,7 @@ public struct ControllerDeviceSummary: Equatable {
     deinit {
         NotificationCenter.default.removeObserver(self)
         if let token=customizationToken {NotificationCenter.default.removeObserver(token)}
-        for d in devices.values {d.controller.physicalInputProfile.valueDidChangeHandler=nil}
+        for d in devices.values {Self.setElementHandlers(d.controller,nil)}
     }
     var hasController:Bool {!devices.isEmpty}
     var activeController:GCController? {(activeDevice ?? order.first).flatMap{devices[$0]?.controller}}
@@ -177,7 +177,7 @@ public struct ControllerDeviceSummary: Equatable {
         let cancels=capture.map { $0.target==id || ($0.target==nil && devices.count==1) } ?? false
         if cancels {capture=nil}
         devices.removeValue(forKey:id);order.removeAll{$0==id}
-        c.physicalInputProfile.valueDidChangeHandler=nil
+        Self.setElementHandlers(c,nil)
         if activeDevice==id {activeDevice=order.first}
         emit();onDisconnect?();onDevices?()
         if cancels {onCaptureCancelled?()}
@@ -205,12 +205,45 @@ public struct ControllerDeviceSummary: Equatable {
         c.handlerQueue=DispatchQueue.main
         d.active=Set(sources.filter{$0.value()>=0.55}.map{$0.token})
         d.blocked=Set(sources.filter{$0.value()>0.15}.map{$0.token})
-        c.physicalInputProfile.valueDidChangeHandler = { [weak self,weak c] _,_ in
+        Self.setElementHandlers(c) { [weak self,weak c] in
             // GameController explicitly uses its configured main queue.
             // Synchronous handling preserves real press/release edges.
             MainActor.assumeIsolated { if let c=c { self?.changed(c) } }
         }
         if notify {emit();onDevices?()}
+    }
+    /// GCPhysicalInputProfile is available on iOS 14, but its aggregate
+    /// callback was added in iOS 16. On iOS 15 observe the same discoverable
+    /// buttons, axes and pads through their original per-element callbacks.
+    /// A nil callback removes precisely the handler family installed at attach.
+    private nonisolated static func setElementHandlers(_ controller:GCController,_ update:(()->Void)?) {
+        let profile=controller.physicalInputProfile
+        if #available(iOS 16.0, *) {
+            if let update=update {profile.valueDidChangeHandler={_,_ in update()}}
+            else {profile.valueDidChangeHandler=nil}
+            return
+        }
+        // Deduplicate named aliases; some profiles expose pad children in
+        // both the pad and independent button/axis dictionaries.
+        var buttons:[ObjectIdentifier:GCControllerButtonInput]=[:]
+        var axes:[ObjectIdentifier:GCControllerAxisInput]=[:]
+        var pads:[ObjectIdentifier:GCControllerDirectionPad]=[:]
+        for e in profile.buttons.values {buttons[ObjectIdentifier(e)]=e}
+        for e in profile.axes.values {axes[ObjectIdentifier(e)]=e}
+        for d in profile.dpads.values {
+            pads[ObjectIdentifier(d)]=d
+            for e in [d.up,d.down,d.left,d.right] {buttons[ObjectIdentifier(e)]=e}
+            for e in [d.xAxis,d.yAxis] {axes[ObjectIdentifier(e)]=e}
+        }
+        if let update=update {
+            for e in buttons.values {e.valueChangedHandler={_,_,_ in update()}}
+            for e in axes.values {e.valueChangedHandler={_,_ in update()}}
+            for d in pads.values {d.valueChangedHandler={_,_,_ in update()}}
+        } else {
+            for e in buttons.values {e.valueChangedHandler=nil}
+            for e in axes.values {e.valueChangedHandler=nil}
+            for d in pads.values {d.valueChangedHandler=nil}
+        }
     }
     func reset() {
         for d in devices.values {d.mask=0;d.axes=PadAxes();d.blocked.formUnion(d.sources.filter{$0.value()>0.15}.map{$0.token})}
