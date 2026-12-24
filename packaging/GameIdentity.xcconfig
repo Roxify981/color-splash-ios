@@ -1,4 +1,0 @@
-// Include only from the application's target-level xcconfig.
-GENERATE_INFOPLIST_FILE = YES
-INFOPLIST_KEY_CFBundleDisplayName = Paper Mario: Color Splash
-ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon

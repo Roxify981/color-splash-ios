@@ -1,7 +1,0 @@
-// Actual iPhoneOS build adds this include directory and statically links the
-// title-owned C++ validator. The standalone portable package omits this module.
-module CSIOSModCompatibilityABI {
-    header "../../../Runtime/Mods/CSIOSModCompatibility.h"
-    header "../../../Runtime/Mods/CSIOSModCatalog.h"
-    export *
-}
