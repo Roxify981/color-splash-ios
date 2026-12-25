@@ -13,7 +13,6 @@ public final class CSIOSInputCoordinator:NSObject {
     private let accessories=CSIOSAccessoryDriver()
     @objc public var onManualRequest:((String)->Void)? {didSet {accessories.manualRequest=onManualRequest}}
     private var active=false,stopped=false
-    private var lastHeartbeat:CFTimeInterval?
     private var lastPublishedSource:UInt32?
     private var lastPublishedPrompts:[PadAction:InputPrompt]=[:]
     private var capture:(generation:UInt64,request:UInt64,action:PadAction)?
@@ -28,6 +27,7 @@ public final class CSIOSInputCoordinator:NSObject {
         overlay.onMaskChanged={cs_ps_input_mask($0)}
         overlay.onAxesChanged={a in cs_ps_input_analog(a.lx,a.ly,a.rx,a.ry)}
         overlay.onVirtualPointerCancelled={cs_ps_input_cancel_virtual()}
+        overlay.onGameplayInputEnabled={cs_ps_input_enable_mapped($0)}
         overlay.onPromptsChanged={[weak self] _,_ in self?.publishPrompts()}
         overlay.onHardwareConnectionChanged={[weak self] _ in self?.publishPrompts()}
         overlay.onHardwareCaptureCancelled={[weak self] in self?.cancelCapture(true)}
@@ -45,7 +45,7 @@ public final class CSIOSInputCoordinator:NSObject {
             if on && capture==nil && !overlay.isGameplayInputEnabled {overlay.setGameplayInputEnabled(true)}
             return
         }
-        active=on;lastHeartbeat=nil;accessories.setActive(on)
+        active=on;accessories.setActive(on)
         if !on {
             // Disable guest first, then clear physical sources and stale menu actions.
             cs_ps_input_enable(false);cs_controls_invalidate()
@@ -62,10 +62,8 @@ public final class CSIOSInputCoordinator:NSObject {
     @objc(heartbeatAtTimestamp:)
     public func heartbeatAtTimestamp(_ timestamp:CFTimeInterval){
         guard !stopped,active else{return}
-        let dt=timestamp.isFinite ? max(0,min(0.1,timestamp-(lastHeartbeat ?? timestamp))) : 0
-        if timestamp.isFinite {lastHeartbeat=timestamp}
         overlay.setTitleDialogVisible(cs_native_title_dialog_visible())
-        cs_ps_input_heartbeat(dt)
+        cs_ps_input_heartbeat_at(timestamp)
         accessories.heartbeat(controller:overlay.promptInput == .controller ? overlay.activeHardwareController : nil)
         if overlay.window != nil && !overlay.isFirstResponder {_=overlay.becomeFirstResponder()}
         // Bounded work on existing UI/display heartbeat, independent of guest TPS.

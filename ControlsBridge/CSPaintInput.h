@@ -10,6 +10,10 @@ extern "C" {
    Call enable(false) before suspending; disable clears all pending input. */
 void cs_ps_input_enable(bool enabled);
 void cs_ps_input_clear(void);
+/* Gate only mapped button, stick and virtual cursor input while the actual
+   title captures a remap. Disable flushes queued presses and virtual taps.
+   Direct physical stylus contact/pending taps remain entirely independent. */
+void cs_ps_input_enable_mapped(bool enabled);
 /* Send every transition (not only the final mask once per frame). */
 void cs_ps_input_mask(uint32_t controls);
 /* Physical controller analog values signed [-1,1], stick +Y up. */
@@ -22,6 +26,10 @@ void cs_ps_input_touch_pixel(bool down,uint32_t x,uint32_t y,uint32_t w,uint32_t
 void cs_ps_input_cancel_touch(void);
 /* UI heartbeat, independent of guest ticks. Cursor host bits 24…28. */
 void cs_ps_input_heartbeat(double dt);
+/* Preferred UI driver API: monotonic display timestamp in seconds. Reject
+   stale/nonfinite callbacks without moving the anchor; first sample and
+   post-suspend resume never move the cursor or advance the guest clock. */
+void cs_ps_input_heartbeat_at(double timestamp);
 void cs_ps_input_cursor_aspect(double aspect);
 void cs_ps_input_cursor_position(float *x,float *y);
 #ifdef __cplusplus

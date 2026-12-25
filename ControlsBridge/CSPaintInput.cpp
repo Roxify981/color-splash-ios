@@ -26,14 +26,27 @@ constexpr uint32_t mask(Action a) noexcept { return 1u << a; }
 constexpr uint32_t validBits = (1u << (CursorTap+1)) - 1;
 struct Bridge {
   std::mutex lock;
-  bool enabled = false;
+  bool enabled = false, mappedEnabled = true;
   uint32_t current = 0, pendingDown = 0;
   CSPointerArbiter pointer{};
   float lx=0,ly=0,rx=0,ry=0;
+  double lastHeartbeat=0;
+  bool heartbeatKnown=false;
   Bridge(){cs_pa_init(&pointer,16.0/9.0);}
-  void clear() noexcept {
+  void cursorHeartbeat(double dt) noexcept {
+    const uint32_t bits=current;
+    cs_pa_virtual(&pointer,
+        float(bool(bits&mask(CursorRight)))-float(bool(bits&mask(CursorLeft))),
+        float(bool(bits&mask(CursorUp)))-float(bool(bits&mask(CursorDown))),
+        (bits&mask(CursorTap))!=0,dt);
+  }
+  void clearMapped() noexcept {
     current = pendingDown = 0;lx=ly=rx=ry=0;
-    cs_pa_clear(&pointer);cs_pa_cancel_virtual(&pointer);
+    heartbeatKnown=false;lastHeartbeat=0;
+    cs_pa_cancel_virtual(&pointer);
+  }
+  void clear() noexcept {
+    clearMapped();cs_pa_clear(&pointer);
   }
 };
 Bridge bridge;
@@ -65,9 +78,14 @@ extern "C" void cs_ps_input_clear() {
   std::lock_guard<std::mutex> l(bridge.lock);
   bridge.clear();
 }
+extern "C" void cs_ps_input_enable_mapped(bool enabled) {
+  std::lock_guard<std::mutex> l(bridge.lock);
+  if(bridge.mappedEnabled != enabled) bridge.clearMapped();
+  bridge.mappedEnabled=enabled;
+}
 extern "C" void cs_ps_input_mask(uint32_t bits) {
   std::lock_guard<std::mutex> l(bridge.lock);
-  if(!bridge.enabled) return;
+  if(!bridge.enabled || !bridge.mappedEnabled) return;
   bits &= validBits;
   bridge.pendingDown |= bits & ~bridge.current;
   bridge.current = bits;
@@ -78,7 +96,7 @@ extern "C" void cs_ps_input_mask(uint32_t bits) {
 }
 extern "C" void cs_ps_input_analog(float lx,float ly,float rx,float ry) {
   std::lock_guard<std::mutex> l(bridge.lock);
-  if(!bridge.enabled)return;
+  if(!bridge.enabled || !bridge.mappedEnabled)return;
   const auto clip=[](float x){return std::isfinite(x)?std::fmax(-1.f,std::fmin(1.f,x)):0.f;};
   bridge.lx=clip(lx);bridge.ly=clip(ly);bridge.rx=clip(rx);bridge.ry=clip(ry);
   float left=std::hypot(bridge.lx,bridge.ly),right=std::hypot(bridge.rx,bridge.ry);
@@ -101,12 +119,24 @@ extern "C" void cs_ps_input_cancel_touch(){
 }
 extern "C" void cs_ps_input_heartbeat(double dt){
   std::lock_guard<std::mutex> l(bridge.lock);
-  if(!bridge.enabled)return;
-  const uint32_t bits=bridge.current;
-  cs_pa_virtual(&bridge.pointer,
-      float(bool(bits&mask(CursorRight)))-float(bool(bits&mask(CursorLeft))),
-      float(bool(bits&mask(CursorUp)))-float(bool(bits&mask(CursorDown))),
-      (bits&mask(CursorTap))!=0,dt);
+  if(!bridge.enabled || !bridge.mappedEnabled)return;
+  bridge.cursorHeartbeat(dt);
+}
+extern "C" void cs_ps_input_heartbeat_at(double timestamp){
+  std::lock_guard<std::mutex> l(bridge.lock);
+  if(!bridge.enabled || !bridge.mappedEnabled)return;
+  double dt=0;
+  if(std::isfinite(timestamp)){
+    if(!bridge.heartbeatKnown){
+      bridge.heartbeatKnown=true;bridge.lastHeartbeat=timestamp;
+    }else if(timestamp>=bridge.lastHeartbeat){
+      dt=std::fmin(.1,timestamp-bridge.lastHeartbeat);
+      bridge.lastHeartbeat=timestamp;
+    }
+    // A stale finite callback is not a new time origin. Otherwise the next
+    // valid callback credits a portion of elapsed wall time twice.
+  }
+  bridge.cursorHeartbeat(dt);
 }
 extern "C" void cs_ps_input_cursor_aspect(double aspect){
   std::lock_guard<std::mutex> l(bridge.lock);cs_pa_set_aspect(&bridge.pointer,aspect);

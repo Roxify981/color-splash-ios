@@ -4,6 +4,7 @@
 #import "CSNativeInputBridge.h"
 #import <dispatch/dispatch.h>
 #include "CSPaintSplashDisplay.hpp"
+#include "CSIOSSurfaceLifecycle.hpp"
 #include "CSPaintSplashTitleRenderer.hpp"
 #include "game_state.h"
 #include "vk/vk_window.h"
@@ -33,6 +34,8 @@ CSThermal thermal(NSProcessInfoThermalState t){
     UITouch *_contact;
     NSTimer *_modeTimer;
     CSPaintSplashDisplayClock *_displayClock;
+    __weak UIScreen *_lastScreen;
+    cs_ios::SurfaceActivity _surfaceActivity;
     dispatch_queue_t _bridge;
     std::unique_ptr<cs_ios::PaintSplashDisplay> _display;
     CSScaleState _scale;
@@ -69,7 +72,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     cs_scale_init(&_scale,CSScaleAuto);
     _bridge=dispatch_queue_create("PaintSplash.iOS.display",DISPATCH_QUEUE_SERIAL);
     _displayClock=[CSPaintSplashDisplayClock new];
-    _surfaceActive=YES;_requestedFPS=30;
+    _surfaceActive=NO;_requestedFPS=30;
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(memoryWarning:) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(thermalChanged:) name:NSProcessInfoThermalStateDidChangeNotification object:nil];
 }
@@ -86,7 +89,10 @@ CSThermal thermal(NSProcessInfoThermalState t){
 }
 - (void)didMoveToWindow{
     [super didMoveToWindow];
-    if(!self.window)[self setSurfaceActive:NO];
+    _surfaceActivity.windowChanged(self.window!=nil);
+    ++_geometryGeneration;_geometryDirty=YES;_layoutDirty=YES;
+    // Cover immediately; the old view extent cannot authorize a new window.
+    [self reconcileSurfaceActivity];
     [self setNeedsLayout];
 }
 - (void)layoutSubviews{
@@ -95,8 +101,17 @@ CSThermal thermal(NSProcessInfoThermalState t){
     CGFloat scale=screen?screen.scale:self.traitCollection.displayScale;
     const double w=std::round(self.bounds.size.width*scale),h=std::round(self.bounds.size.height*scale);
     const bool valid=std::isfinite(w)&&std::isfinite(h)&&w>=1&&h>=1&&w<65536&&h<65536;
-    uint32_t dw=valid?(uint32_t)w:0,dh=valid?(uint32_t)h:0,hz=screenRate(screen);
-    if(dw!=_drawableW||dh!=_drawableH||hz!=_screenHz){
+    const bool wasPending=_surfaceActivity.needsLayout();
+    _surfaceActivity.confirmLayout(screen&&valid);
+    const bool freshAttachment=wasPending&&_surfaceActivity.hasConfirmedLayout();
+    uint32_t dw=valid?(uint32_t)w:0,dh=valid?(uint32_t)h:0;
+    // A temporarily absent window/screen must not replace the last genuine
+    // refresh observation; reattaching to a 60Hz display after 120Hz still
+    // needs a real renderer cadence change.
+    const uint32_t hz=screen?screenRate(screen):(_screenHz?_screenHz:60u);
+    const auto screenChange=cs_ios::screenTransition(screen&&screen!=_lastScreen,_screenHz,hz);
+    if(screen)_lastScreen=screen;
+    if(dw!=_drawableW||dh!=_drawableH||screenChange.replaceTimeline||freshAttachment){
         [self cancelStylus];_drawableW=dw;_drawableH=dh;_screenHz=hz;
         ++_geometryGeneration;_geometryDirty=YES;_layoutDirty=YES;
         CAMetalLayer* layer=(CAMetalLayer*)self.layer;
@@ -109,14 +124,30 @@ CSThermal thermal(NSProcessInfoThermalState t){
             cs_ios_native_covered(!_surfaceActive||!valid);
         }
         [self syncReady];
-        [self flushLayout];
+    }
+    // Publish fresh geometry before authorizing native drawable/clock work.
+    // This also resumes a same-size reattachment without any app callback.
+    [self reconcileSurfaceActivity];
+    [self flushLayout];
+    if(screen&&_rendererStarted&&screenChange.replaceTimeline){
+        // A same-rate new UIScreen still owns a different CADisplayLink
+        // timeline. Only actual Hz changes alter the renderer multiplier.
+        if(_surfaceActive)[_displayClock applyPresentationFPS:_requestedFPS screen:screen];
+        if(screenChange.changeCadence){
+            const auto policy=csios::plan(_requestedFPS,hz);
+            dispatch_async(_bridge,^{gfx::request_builtin_frame_generation(static_cast<int>(policy.builtinMultiplier));});
+            if(self.onScreenRateChanged)self.onScreenRateChanged(hz);
+        }
     }
 }
 - (BOOL)prepareForNativeBoot:(NSError**)error{
     NSAssert(NSThread.isMainThread,@"Prepare the GamePad view on main.");
     if(_prepared)return YES;
+    _surfaceActivity.setWindowAttached(self.window!=nil);
+    [self reconcileSurfaceActivity];
+    [self setNeedsLayout];
     [self layoutIfNeeded];
-    if(!self.window || !_drawableW || !_drawableH){
+    if(!self.window || !_surfaceActivity.hasConfirmedLayout() || !_drawableW || !_drawableH){
         if(error)*error=[NSError errorWithDomain:@"PaintSplash.iOS.Window" code:2 userInfo:@{NSLocalizedDescriptionKey:@"GamePad view is not attached or not laid out."}];
         return NO;
     }
@@ -220,6 +251,12 @@ CSThermal thermal(NSProcessInfoThermalState t){
 }
 - (void)setSurfaceActive:(BOOL)active{
     NSAssert(NSThread.isMainThread,@"Surface lifecycle belongs on main.");
+    _surfaceActivity.setHostActive(active);
+    _surfaceActivity.setWindowAttached(self.window!=nil);
+    [self reconcileSurfaceActivity];
+}
+- (void)reconcileSurfaceActivity{
+    const BOOL active=_surfaceActivity.active();
     if(_surfaceActive==active)return;
     _surfaceActive=active;
     if(_prepared)cs_ios_native_covered(!active||!_drawableW||!_drawableH);

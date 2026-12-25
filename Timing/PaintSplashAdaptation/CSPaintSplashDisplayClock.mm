@@ -95,16 +95,20 @@ void shown_at(int64_t) {
 - (NSInteger)applyPresentationFPS:(NSInteger)fps screen:(UIScreen *)screen {
     auto p = csios::plan(fps == 60 || fps ==120 ? (unsigned)fps : 30u,
                           screen.maximumFramesPerSecond > 0 ? (unsigned)screen.maximumFramesPerSecond : 60u);
-    BOOL replacement = _screen != screen;
-    BOOL running = _link != nil;
+    const auto change = csios::clockChange(_screen == screen, (unsigned)_hintedFPS, p.hintedHz);
+    const BOOL running = _link != nil;
     _screen = screen;
     _preferenceFPS = (NSInteger)p.preference;
     _hintedFPS = (NSInteger)p.hintedHz;
-    if (replacement && running) { [self stop]; [self start]; }
-    else {
+    if (change == csios::DisplayClockChange::replaceScreen && running) {
+        // Never reuse a CADisplayLink or a clock anchor from another screen.
+        [self stop]; [self start];
+    } else if (change != csios::DisplayClockChange::unchanged) {
         resetClock();
         [self applyHint];
     }
+    // Duplicate requests and capped preference-only changes keep the
+    // current valid sample. This avoids a transient unpaced fallback frame.
     return (NSInteger)p.builtinMultiplier;
 }
 - (void)start {

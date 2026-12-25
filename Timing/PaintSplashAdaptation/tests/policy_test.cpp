@@ -14,5 +14,13 @@ int main() {
     assert(csios::plan(120,30).builtinMultiplier==0);
     assert(csios::plan(30,120).builtinMultiplier==0);
     assert(csios::plan(120,0).hintedHz==60);
-    puts("PASS: FPS setting/hardware cap maps to renderer multiplier only; no native-60 or guest timing changes exposed");
+    using Change = csios::DisplayClockChange;
+    // The preference is persisted independently of the effective hint. A
+    // 60Hz device switching from 60 to requested 120 keeps the same anchor.
+    assert(csios::clockChange(true,csios::plan(60,60).hintedHz,cap.hintedHz)==Change::unchanged);
+    assert(csios::clockChange(true,p.hintedHz,p.hintedHz)==Change::unchanged);
+    assert(csios::clockChange(true,p.hintedHz,cap.hintedHz)==Change::rehint);
+    assert(csios::clockChange(false,cap.hintedHz,cap.hintedHz)==Change::replaceScreen);
+    assert(csios::clockChange(false,cap.hintedHz,p.hintedHz)==Change::replaceScreen);
+    puts("PASS: FPS setting/hardware cap and idempotent display-clock transition; no native-60 or guest timing changes exposed");
 }

@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 @interface CSIOSGamePadView : UIView
 @property(nonatomic,copy,nullable) void (^onDirectStylusActive)(void);
 @property(nonatomic,copy,nullable) void (^onGamePadReadyChanged)(BOOL ready);
+// Actual screen maximum refresh changed (not measured presentation FPS).
+@property(nonatomic,copy,nullable) void (^onScreenRateChanged)(unsigned maxHz);
 @property(nonatomic,readonly,getter=isGamePadReady) BOOL gamePadReady;
 // Call once on main after layout/window attachment, before worker boots title.
 // No Start button/menu is created.

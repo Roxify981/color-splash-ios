@@ -7,6 +7,8 @@ import PadInputState
     public var onMaskChanged: ((UInt32) -> Void)?
     public var onAxesChanged: ((PadAxes)->Void)?
     public var onVirtualPointerCancelled:(()->Void)?
+    // The native bridge gates and clears mapped latches independently of real stylus.
+    public var onGameplayInputEnabled:((Bool)->Void)?
     public var onProfileChanged: ((ControlProfile) -> Void)?
     public var onPromptsChanged: ((PromptInput,[PadAction:InputPrompt]) -> Void)?
     public var onKeyboardConnectionChanged: ((Bool)->Void)?
@@ -76,8 +78,15 @@ import PadInputState
     /// A title settings adapter invokes this while its own menu owns navigation.
     /// UIKit ControlsEditor is only a reference/prototype, not a final external menu.
     public func setGameplayInputEnabled(_ enabled:Bool) {
-        if !enabled {suppressedKeys.formUnion(keyboardHeld.keys)}
+        // Disable the native mapped gate before releasing Swift sources; a
+        // guest poll cannot consume a queued old quick tap during remapping.
+        // Resume only after sources have been reset; direct stylus never gates.
+        if !enabled {
+            onGameplayInputEnabled?(false)
+            suppressedKeys.formUnion(keyboardHeld.keys)
+        }
         gameplayEnabled=enabled;controllerMapper.setEnabled(enabled);resetInput();refresh()
+        if enabled {onGameplayInputEnabled?(true)}
     }
     /// Owns only virtual touch-button visibility/hit testing while an
     /// authenticated native title Settings dialog uses the direct touch screen.

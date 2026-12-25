@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstdio>
+#include "CSFrozenPatchDir.hpp"
 #include "CSIOSContentMods.hpp"
 #include "CSIOSModCompatibility.h"
 #include "CSIOSModCatalog.hpp"
@@ -40,6 +41,8 @@ namespace {
 std::atomic<bool> gBootClaimed{false};
 std::atomic<bool> gNativeReady{false};
 std::atomic<bool> gInactive{true};
+// Pinned before UIApplicationMain so no lazy guest timing query sees an inherited uncapped setting.
+bool gOriginalCadenceConfigured=false;
 std::string filePath(NSURL* url) {
     const char* p=url.fileSystemRepresentation; return p ? std::string(p) : std::string();
 }
@@ -84,6 +87,9 @@ std::string gameLanguage(const std::string& releaseName) {
         CSIOSGameController* owner=weakSelf;
         if(owner) [owner->_inputs setGameInputActive:ready&&!gInactive.load()];
     };
+    _gameView.onScreenRateChanged=^(unsigned maxHz) {
+        if(gNativeReady.load()) cs_title_video_screen_changed(maxHz ? maxHz : 60u);
+    };
     [_inputs setGameInputActive:NO];
     _inputHeartbeat=[CADisplayLink displayLinkWithTarget:self selector:@selector(inputTick:)];
     _inputHeartbeat.preferredFramesPerSecond=60; // UI/input only, no guest tick or renderer pacing
@@ -107,12 +113,19 @@ std::string gameLanguage(const std::string& releaseName) {
     [super viewDidAppear:animated];
     if(_didAppear) return; _didAppear=YES;
     if(gBootClaimed.exchange(true)) { [self presentBootFailure:@"The game runtime is already initialized in this process."]; return; }
+    if(!gOriginalCadenceConfigured) { [self presentBootFailure:@"The original game timing could not be configured."]; return; }
     NSURL* bundle=[NSBundle mainBundle].resourceURL;
     NSURL* game=[bundle URLByAppendingPathComponent:@"Game" isDirectory:YES];
     NSURL* frozenPacks=[bundle URLByAppendingPathComponent:@"FixedPatches" isDirectory:YES];
     NSFileManager* fm=[NSFileManager defaultManager]; NSError* error=nil;
-    NSArray<NSURL*>* patchContents=[fm contentsOfDirectoryAtURL:frozenPacks includingPropertiesForKeys:nil options:0 error:&error];
-    if(!patchContents || patchContents.count) { [self presentBootFailure:@"The signed build has an unexpected external code-patch folder. A matching private AOT build is required."]; return; }
+    // Sideload signers may omit empty ZIP directory entries. Verify the exact
+    // child of the existing signed resource root: absent is no external packs;
+    // any existing nonempty, linked, inaccessible or improper path is invalid.
+    const auto patchDirectory=colorsplash::inspectFrozenPatchDirectory(filePath(bundle));
+    if(patchDirectory==colorsplash::FrozenPatchDirectoryState::Invalid) {
+        [self presentBootFailure:@"The signed build has an unexpected external code-patch folder. A matching private AOT build is required."]; return;
+    }
+    if(patchDirectory==colorsplash::FrozenPatchDirectoryState::Missing) LOG("[ios] signed bundle omits empty FixedPatches; no external packs");
     if(![fm fileExistsAtPath:[[game URLByAppendingPathComponent:@"code/main.rpx"] path]] || ![fm fileExistsAtPath:[[game URLByAppendingPathComponent:@"content"] path]]) {
         [self presentBootFailure:@"The compiled game's private resource bundle is missing. Install the matching complete build."];return;
     }
@@ -258,5 +271,7 @@ std::string gameLanguage(const std::string& releaseName) {
 @end
 
 int main(int argc,char* argv[]) {
+    // These presentation FPS options never change guest VSync/tick behavior.
+    gOriginalCadenceConfigured=(::setenv("PAINTSPLASH_UNCAPPED","0",1)==0);
     @autoreleasepool { return UIApplicationMain(argc,argv,nil,NSStringFromClass([CSIOSAppDelegate class])); }
 }

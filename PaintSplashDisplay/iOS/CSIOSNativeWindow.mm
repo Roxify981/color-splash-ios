@@ -8,6 +8,7 @@
 #endif
 #include "vk/native_window.h"
 #include "vk/vk_window.h"
+#include "CSIOSSurfaceLifecycle.hpp"
 #include <atomic>
 #include <climits>
 #include <algorithm>
@@ -28,11 +29,6 @@ struct ANativeWindow {
 };
 namespace {
 std::atomic<ANativeWindow*> mainWindow{nullptr};
-uint64_t pack(uint32_t w,uint32_t h) noexcept {
-    // Upstream physical dimensions are internally packed into two 16-bit fields.
-    if(!w || !h || w>=65536 || h>=65536) return 0;
-    return (static_cast<uint64_t>(w)<<32)|h;
-}
 ANativeWindow* getWindow(){return mainWindow.load(std::memory_order_acquire);}
 BOOL fail(NSError **error,NSString* message){
     if(error)*error=[NSError errorWithDomain:@"PaintSplash.iOS.Window" code:1
@@ -42,7 +38,7 @@ BOOL fail(NSError **error,NSString* message){
 }
 extern "C" BOOL cs_ios_native_prepare(CAMetalLayer *layer,uint32_t w,uint32_t h,
                                       uint32_t hz,NSError **error) {
-    if(!NSThread.isMainThread||!layer||!pack(w,h))
+    if(!NSThread.isMainThread||!layer||!cs_ios::packWindowExtent(w,h))
         return fail(error,@"The GamePad surface must have a positive extent on the main thread.");
     auto* existing=getWindow();
     if(existing) return existing->layer==layer ? YES :
@@ -55,7 +51,7 @@ extern "C" BOOL cs_ios_native_prepare(CAMetalLayer *layer,uint32_t w,uint32_t h,
     if(!path)return fail(error,@"The embedded MoltenVK framework path is unavailable.");
     // Value initialized before atomic publication; retained once until process exit.
     auto* window=new ANativeWindow(layer,path);
-    window->extent.store(pack(w,h));
+    window->extent.store(cs_ios::packWindowExtent(w,h));
     window->maxHz.store(hz?hz:60);
     mainWindow.store(window,std::memory_order_release);
     return YES;
@@ -68,7 +64,7 @@ extern "C" void cs_ios_native_attach_before_boot(void){
 }
 extern "C" void cs_ios_native_geometry(uint32_t w,uint32_t h,uint32_t hz) {
     if(auto* native=getWindow()){
-        native->extent.store(pack(w,h),std::memory_order_release);
+        native->extent.store(cs_ios::packWindowExtent(w,h),std::memory_order_release);
         native->maxHz.store(hz?hz:60,std::memory_order_relaxed);
     }
 }
@@ -107,10 +103,12 @@ VkResult create_surface(VkInstance instance,ANativeWindow* w,VkSurfaceKHR* out){
     return vkCreateMetalSurfaceEXT(instance,&info,nullptr,out);
 }
 VkExtent2D extent(ANativeWindow* w,const VkSurfaceCapabilitiesKHR& caps){
-    if(caps.currentExtent.width!=UINT32_MAX)return caps.currentExtent;
     const uint64_t wh=w?w->extent.load(std::memory_order_acquire):0;
-    return {std::clamp(static_cast<uint32_t>(wh>>32),caps.minImageExtent.width,caps.maxImageExtent.width),
-        std::clamp(static_cast<uint32_t>(wh),caps.minImageExtent.height,caps.maxImageExtent.height)};
+    const auto chosen=cs_ios::selectSwapchainExtent(wh,
+        {caps.currentExtent.width,caps.currentExtent.height},
+        {caps.minImageExtent.width,caps.minImageExtent.height},
+        {caps.maxImageExtent.width,caps.maxImageExtent.height});
+    return {chosen.width,chosen.height};
 }
 bool mailbox_never_tears(){return false;}
 bool covered(ANativeWindow* w){return !w||w->covered.load(std::memory_order_acquire)||!w->extent.load(std::memory_order_acquire);}
