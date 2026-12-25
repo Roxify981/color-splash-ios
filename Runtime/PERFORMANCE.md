@@ -30,3 +30,15 @@ c++ -std=c++17 -Wall -Wextra -Werror -pedantic -pthread -Iinclude tests/asset_re
 ```
 
 Synthetic local files verify cache warming, byte equality, LRU limits, eviction-held blob lifetime, memory-pressure discard, malformed paths/outside-root links, missing/large/empty assets, and disabled cache. No copyrighted materials were obtained or tested. No iOS SDK/device run occurred.
+
+## Implemented immutable content path cache
+
+The iOS-only `Runtime/PaintSplashIOS/0003-ios-immutable-content-path-cache.patch` is applied after the content-only mount and save-durability patches by `packaging/prepare-public-binary-link-upstream.sh`. It caches only positive canonical base-content path resolutions in the sealed installed bundle, with 4,096 entries and per-path length bounds. Mod-file lookup retains first priority, missing paths and mod-directory fallback remain uncached, and saves/other mounts are excluded. The filesystem's existing open, read, seek, stat output, and save behavior remain unchanged; the cache eliminates redundant path-resolution metadata checks on repeated asset lookups rather than preloading data or changing timing.
+
+With that patch applied to the pinned upstream source, run:
+
+```sh
+python3 Runtime/PaintSplashIOS/immutable_content_path_test.py /path/to/patched/runtime/src/hle/fs.cpp
+```
+
+The test compiles the exact resolver with synthetic content and counts metadata queries. It confirmed zero resolver stat calls for 10,000 warm repeated case-insensitive asset lookups, with mod precedence/fallback, save paths, bounded entries, and original bytes preserved. This is not a measurement of real iPad loading time. Cold loads, renderer pipeline stalls, and on-device stutters remain hardware-test items.

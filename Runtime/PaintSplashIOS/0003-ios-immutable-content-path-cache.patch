@@ -1,0 +1,43 @@
+--- a/runtime/src/hle/fs.cpp
++++ b/runtime/src/hle/fs.cpp
+@@ -32,6 +32,7 @@
+ #include "os_time.h"
+ #ifdef PAINTSPLASH_TARGET_IOS
+ #include "CSNativeSaveIO.hpp"
++#include "CSImmutableContentPathCache.hpp"
+ #endif
+ 
+ namespace {
+@@ -189,11 +190,29 @@
+     }
+     std::string r = host_path_exact(guest);
+     const std::string& g = config::game_dir;
++#ifdef PAINTSPLASH_TARGET_IOS
++    // The game bundle is sealed and base content never changes during play.
++    // Mod files are still looked up first, above. Never cache a missing path
++    // or mod directory fallback; each subsequent lookup retains that behavior.
++    static cs_immutable_content::PathCache baseContentPaths;
++    const bool immutableBase = !g.empty() && cs_immutable_content::canonicalRelative(rel) &&
++        r == g + "/content/" + rel;
++    const std::string original = immutableBase ? r : std::string{};
++    if (immutableBase) {
++        auto cached = baseContentPaths.find(original);
++        if (!cached.empty()) return cached;
++    }
++#endif
+     if (r.compare(0, g.size(), g) == 0 && guest.compare(0, 9, "/vol/save") != 0) r = case_insensitive(g, r);
+     struct stat st;
+-    if (!rel.empty() && stat(r.c_str(), &st) != 0) {  // a folder only mod packs have
+-        std::string d = packs::content_dir(rel);
+-        if (!d.empty()) return d;
++    if (!rel.empty()) {
++        if (stat(r.c_str(), &st) != 0) {  // a folder only mod packs have
++            std::string d = packs::content_dir(rel);
++            if (!d.empty()) return d;
++        }
++#ifdef PAINTSPLASH_TARGET_IOS
++        else if (immutableBase) baseContentPaths.remember(original, r);
++#endif
+     }
+     return r;
+ }

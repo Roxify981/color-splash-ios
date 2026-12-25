@@ -17,6 +17,8 @@ bool cs_ps_input_publish_marks(uint32_t source,const char *utf8,size_t bytes);
 /* iOS VPADRead uses this solely for prompt device selection, not menu movement.
    A virtual cursor operated by a keyboard/controller remains a hardware mode. */
 bool cs_ps_input_hardware_prompt(void);
+/* Native menu input priority. Does not grant a settings token or change guest state. */
+bool cs_ios_guest_menu_owns_touch(void);
 #ifdef __cplusplus
 }
 #endif
