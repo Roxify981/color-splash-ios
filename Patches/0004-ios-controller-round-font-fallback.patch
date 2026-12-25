@@ -1,0 +1,18 @@
+--- a/runtime/src/battle_marks.cpp
++++ b/runtime/src/battle_marks.cpp
+@@ -118,6 +118,15 @@
+         const bool lacks = release::id() == release::Id::CS_JPN && g.round >= kShoulders && g.round <= kLastShoulder;
+         const char16_t c = font == kBlock ? g.block : lacks ? 0 : g.round;
+         if (c) return {c};
++#if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
++        // Some stock round-font battle labels cannot draw the PS shapes.
++        // Keep the actual controller mapping visible instead of silently
++        // falling back to an unrelated stock button or empty mark.
++        if (mark == "\u2715") return u"[Cross]";
++        if (mark == "\u25CB") return u"[Circle]";
++        if (mark == "\u25A1") return u"[Square]";
++        if (mark == "\u25B3") return u"[Triangle]";
++#endif
+         if ((uint8_t)mark[0] >= 0x80) return {};
+     }
+     return {mark.begin(), mark.end()};

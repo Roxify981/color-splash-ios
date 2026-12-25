@@ -92,11 +92,20 @@ int controllerAction(uint16_t c){
         case 0xe045:return 8;case 0xe046:return 9;default:return -1;
     }
 }
-std::u16string safeLabel(const Entry& e,uint32_t shapes){
+std::u16string safeLabel(const Entry& e,uint32_t shapes,uint32_t source){
     // Native keyboard/title-safe strings are ASCII. The public title input
     // glyph path knows the four PS shapes; unsupported generic fonts get names.
     if(e.title.size()==1){
         switch(e.title[0]){
+            // Only a Nintendo-controller mark publisher sends unbracketed
+            // uppercase face labels. Use the verified stock title face glyphs
+            // from controllerAction rather than replacing an icon with ASCII.
+            // Keyboard and Xbox marks are always bracketed, preserving actual
+            // key labels and never accidentally selecting these PUA glyphs.
+            case 'A': if(source==2)return u"\ue000";break;
+            case 'B': if(source==2)return u"\ue001";break;
+            case 'X': if(source==2)return u"\ue002";break;
+            case 'Y': if(source==2)return u"\ue003";break;
             case 0x2715:return (shapes&CS_GLYPH_SHAPE_CROSS)?u"\u00d7":u"[Cross]";
             case 0x25cb:return (shapes&CS_GLYPH_SHAPE_CIRCLE)?u"\u25cb":u"[Circle]";
             case 0x25a1:return (shapes&CS_GLYPH_SHAPE_SQUARE)?u"\u25a1":u"[Square]";
@@ -122,8 +131,8 @@ extern "C" uint32_t cs_title_replace_controller_glyphs_with_shapes(const uint16_
     for(size_t i=0;i<units;i++){
         const uint16_t c=source[i];const int a=controllerAction(c);
         if(a>=0&&state.current.rows[static_cast<size_t>(a)].bound){
-            const auto label=safeLabel(state.current.rows[static_cast<size_t>(a)],shapes);
-            if(!label.empty()){
+            const auto label=safeLabel(state.current.rows[static_cast<size_t>(a)],shapes,state.current.source);
+            if(!label.empty() && !(label.size()==1 && label.front()==c)){
                 if(label.size()>maxOutputUnits-modified.size())return CS_GLYPH_INVALID;
                 modified+=label;++changed;continue;
             }
@@ -167,8 +176,8 @@ extern "C" uint32_t cs_title_replace_msbt_controller_glyphs_with_shapes(const ui
         ++i;
         const int a=controllerAction(c);
         if(a>=0&&state.current.rows[static_cast<size_t>(a)].bound){
-            const auto label=safeLabel(state.current.rows[static_cast<size_t>(a)],shapes);
-            if(!label.empty()){
+            const auto label=safeLabel(state.current.rows[static_cast<size_t>(a)],shapes,state.current.source);
+            if(!label.empty() && !(label.size()==1 && label.front()==c)){
                 if(label.size()>maxOutputUnits-modified.size())return CS_GLYPH_INVALID;
                 modified+=label;changed=true;continue;
             }

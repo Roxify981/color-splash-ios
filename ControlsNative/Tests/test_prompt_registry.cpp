@@ -63,6 +63,42 @@ int main(){
     assert(cs_title_replace_controller_glyphs_with_shapes(pairPS,2,rewritten,32,&used,CS_GLYPH_SHAPE_CROSS)==CS_GLYPH_CHANGED&&used==9&&rewritten[0]==0xd7);
     auto c=cs_title_prompts_begin(0);assert(c>b);cs_title_prompts_abort(c);assert(!cs_title_prompts_commit(c));
     assert(cs_title_prompts_copy(10,b,&info,text,32,title,32,symbol,32)==CS_PROMPT_OK&&text[0]==0x2191);
+    // Exercise the same verified stock glyph in a world/tutorial text path,
+    // switching every physical input family and remapping the actual action.
+    // A literal A or unknown icon is never rewritten as a guessed button.
+    const uint16_t sameAction[]={'A',' ',0xe000,0xe06c};
+    auto keyboard=cs_title_prompts_begin(1);
+    assert(cs_title_prompts_put(keyboard,0,"J",1,"[J]",3,"keyboard",8));
+    assert(cs_title_prompts_commit(keyboard));
+    assert(cs_title_replace_controller_glyphs(sameAction,4,rewritten,32,&used,false)==CS_GLYPH_CHANGED&&used==6);
+    assert(rewritten[0]=='A'&&rewritten[2]=='['&&rewritten[3]=='J'&&rewritten[4]==']'&&rewritten[5]==0xe06c);
+    assert(cs_title_replace_msbt_controller_glyphs(sameAction,4,rewritten,32,&used,&rev,false)==CS_GLYPH_CHANGED&&rev==keyboard&&rewritten[3]=='J');
+    auto xbox=cs_title_prompts_begin(2);
+    assert(cs_title_prompts_put(xbox,0,"B",1,"[B]",3,"b.circle",8));
+    assert(cs_title_prompts_commit(xbox));
+    assert(cs_title_replace_controller_glyphs(sameAction,4,rewritten,32,&used,false)==CS_GLYPH_CHANGED&&used==6&&rewritten[3]=='B');
+    assert(cs_title_replace_msbt_controller_glyphs(sameAction,4,rewritten,32,&used,&rev,false)==CS_GLYPH_CHANGED&&rev==xbox&&rewritten[3]=='B');
+    auto nintendo=cs_title_prompts_begin(2);
+    assert(cs_title_prompts_put(nintendo,0,"B",1,"B",1,"b.circle",8));
+    assert(cs_title_prompts_put(nintendo,1,"A",1,"A",1,"a.circle",8));
+    assert(cs_title_prompts_commit(nintendo));
+    assert(cs_title_replace_controller_glyphs(sameAction,4,rewritten,32,&used,false)==CS_GLYPH_CHANGED&&used==4&&rewritten[2]==0xe001);
+    assert(cs_title_replace_msbt_controller_glyphs(sameAction,4,rewritten,32,&used,&rev,false)==CS_GLYPH_CHANGED&&rev==nintendo&&rewritten[2]==0xe001);
+    auto stock=cs_title_prompts_begin(2);
+    assert(cs_title_prompts_put(stock,0,"A",1,"A",1,"a.circle",8));
+    assert(cs_title_prompts_commit(stock));
+    assert(cs_title_replace_controller_glyphs(sameAction,4,rewritten,32,&used,false)==CS_GLYPH_UNCHANGED);
+    assert(cs_title_replace_msbt_controller_glyphs(sameAction,4,rewritten,32,&used,&rev,false)==CS_GLYPH_UNCHANGED&&rev==stock);
+    auto touch=cs_title_prompts_begin(0);
+    assert(cs_title_prompts_put(touch,0,"A",1,"A",1,nullptr,0));
+    assert(cs_title_prompts_commit(touch));
+    assert(cs_title_replace_controller_glyphs(sameAction,4,rewritten,32,&used,false)==CS_GLYPH_UNCHANGED);
+    assert(cs_title_replace_msbt_controller_glyphs(sameAction,4,rewritten,32,&used,&rev,false)==CS_GLYPH_UNCHANGED&&rev==touch);
+    // Seed the first valid snapshot before exercising concurrent rows.
+    auto initial=cs_title_prompts_begin(1);
+    assert(cs_title_prompts_put(initial,0,"a",1,"a",1,nullptr,0));
+    assert(cs_title_prompts_put(initial,1,"b",1,"b",1,nullptr,0));
+    assert(cs_title_prompts_commit(initial));
     std::atomic<bool> done{false};
     std::thread writer([&]{for(int i=0;i<500;++i){auto t=cs_title_prompts_begin(i%2+1);assert(t);assert(cs_title_prompts_put(t,0,"a",1,"a",1,nullptr,0));assert(cs_title_prompts_put(t,1,"b",1,"b",1,nullptr,0));assert(cs_title_prompts_commit(t));}done=true;});
     while(!done.load()){

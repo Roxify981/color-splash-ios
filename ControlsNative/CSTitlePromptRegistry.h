@@ -53,6 +53,7 @@ uint32_t cs_title_replace_controller_glyphs_with_shapes(const uint16_t *source,s
     uint16_t *out,size_t capacity,size_t *written,uint32_t supportedShapeMask);
 /* Raw MSBT UTF-16 message data (terminator excluded). Preserve tags 0x000E
    (group/type/byte length/payload) and 0x000F (group/type) byte-exactly.
+   Nintendo face marks use verified stock icons, Xbox and keyboard use keycaps.
    Unknown, touch & unbound glyphs unchanged; reject truncation/odd tag widths.
    Revision identifies the atomic mapping used for immutable message caching. */
 uint32_t cs_title_replace_msbt_controller_glyphs(const uint16_t *source,size_t units,

@@ -1,0 +1,76 @@
+--- a/runtime/src/one_picture.cpp
++++ b/runtime/src/one_picture.cpp
+@@ -10,6 +10,10 @@
+ #include "release.h"
+ #include "runtime.h"
+ #include "savestate.h"
++#if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
++#include "CSNativeInputBridge.h"
++#include "CSBattleButtonMode.hpp"
++#endif
+ 
+ namespace one_picture {
+ namespace {
+@@ -22,6 +26,17 @@
+ 
+ std::atomic<bool> g_want{false};
+ std::atomic<std::chrono::steady_clock::time_point> g_changed{};
++#if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
++csios::BattleButtonMode g_battle_buttons;
++void apply_battle_button_edit(uint32_t live, csios::BattleButtonMode::Edit edit) {
++    if (!edit.change) return;
++    // The game reads the existing live settings. Do not mutate its saved copy
++    // or synthesize touches/key actions. The ordinary upstream kGiven marker
++    // keeps the temporary button setting out of cf.bin if it is ever saved.
++    st32(live + kControls, edit.type);
++    st8(live + kButtonsByte, edit.marker);
++}
++#endif
+ 
+ const release::Data kSystem{0x100B5F60}, kScenes{0x100B5EC8};
+ 
+@@ -84,17 +99,42 @@
+     if (unsigned n = ss::load_count(); n != loads) {
+         loads = n;
+         started = loaded = true;
++#if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
++        g_battle_buttons.reset();
++#endif
+     }
+     const bool on = g_want.load(std::memory_order_relaxed);
+     const uint32_t system = ld32(kSystem), settings = ok(system) ? ld32(system + 0x10) : 0, live = ok(settings) ? ld32(settings) : 0, scenes = ld32(kScenes);
+-    if (!ok(live) || !ok(scenes)) return;
++    if (!ok(live) || !ok(scenes)) {
++#if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
++        g_battle_buttons.reset();
++#endif
++        return;
++    }
+     const uint8_t now = ld8(live + kByte);
++    const uint32_t state = game_state::now();
++#if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
++    // The labels are already switched to the actual hardware input profile,
++    // but upstream gives buttons only once for the default setting. A title
++    // that retained/reselected touch mode (kChosen/type 0) after that point
++    // can display the correct hardware hints while ignoring the same keys.
++    // Restrict temporary native button mode to real off-TV battle input.
++    constexpr uint32_t battleContext = game_state::kBattle | game_state::kOffTv;
++    const bool hardwareBattle = on && now &&
++        (state & battleContext) == battleContext &&
++        cs_ps_input_hardware_prompt();
++    apply_battle_button_edit(live, g_battle_buttons.before(
++        live, ld8(live + kButtonsByte), ld32(live + kControls), hardwareBattle));
++#endif
+     give_buttons(settings, live, now == kOurs || (now && on));
++#if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
++    apply_battle_button_edit(live, g_battle_buttons.after(
++        live, ld8(live + kButtonsByte), ld32(live + kControls), hardwareBattle));
++#endif
+     if (now != seen) {
+         seen = now;
+         g_changed = std::chrono::steady_clock::now();
+     }
+-    const uint32_t state = game_state::now();
+     started = started || (state & (game_state::kTitle | game_state::kPlaying));
+     if (on && !now && !started) {
+         st8(live + kByte, kOurs);

@@ -104,53 +104,103 @@ public struct ControllerDeviceSummary: Equatable {
         return activeDevice ?? order.first
     }
     private func storeBindings() { if let d=try? JSONEncoder().encode(map) {UserDefaults.standard.set(d,forKey:store)} }
-    private static func makeSource(_ name:String,_ e:GCControllerElement,_ type:String,token:String, value:@escaping()->Float)->Source {
-        let ps=type.lowercased()
-        var text=e.localizedName ?? name
+    private enum PromptFamily:Equatable {case playStation,xbox,nintendo,generic}
+    private static func promptFamily(_ category:String,_ vendor:String?)->PromptFamily {
+        // Product category is normally authoritative; vendor is a fallback for
+        // profiles which expose a generic category but a recognizable device name.
+        for s in [category.lowercased(),(vendor ?? "").lowercased()] {
+            if s.contains("playstation") || s.contains("dualshock") || s.contains("dualsense") {return .playStation}
+            if s.contains("xbox") || s.contains("x-box") {return .xbox}
+            if s.contains("nintendo") || s.contains("joy-con") || s.contains("joycon") || s.contains("switch pro") {return .nintendo}
+        }
+        return .generic
+    }
+    private static func makeSource(_ name:String,_ e:GCControllerElement,_ family:PromptFamily,token:String, value:@escaping()->Float)->Source {
+        let localized=e.localizedName ?? name
+        let words=localized.lowercased().split(whereSeparator: {!$0.isLetter && !$0.isNumber}).map(String.init)
+        let actualSymbol=e.sfSymbolsName?.lowercased()
+        let symbolPrefix=actualSymbol?.split(separator:".").first.map(String.init)
+        var text=localized
         var mark:String? = nil
-        if ps.contains("playstation") || ps.contains("dualshock") || ps.contains("dualsense") {
-            let actual=((e.sfSymbolsName ?? "")+" "+(e.localizedName ?? "")).lowercased()
-            if actual.contains("xmark") || actual.contains("cross") {text="✕";mark="✕"}
-            else if actual.contains("triangle") {text="△";mark="△"}
-            else if actual.contains("square") {text="□";mark="□"}
-            else if actual.hasPrefix("circle.") || (e.localizedName ?? "").lowercased()=="circle" {text="○";mark="○"}
-            else if e.sfSymbolsName==nil {
-                switch name {
-                case GCInputButtonA: text="✕";mark="✕"
-                case GCInputButtonB: text="○";mark="○"
-                case GCInputButtonX: text="□";mark="□"
-                case GCInputButtonY: text="△";mark="△"
-                default:break
-                }
+        var symbol=e.sfSymbolsName
+        // Keep the OS's real remapped button symbol/name authoritative. Only
+        // face-button sources receive these fallbacks: a d-pad "cross" must
+        // never accidentally become the PlayStation X icon.
+        let namedFace:[String:String]=[GCInputButtonA:"A",GCInputButtonB:"B",GCInputButtonX:"X",GCInputButtonY:"Y"]
+        let face=namedFace[name]
+        if token.hasPrefix("b|"), family == .playStation {
+            let shapes:[String:(String,String)]=[
+                "cross":("✕","xmark.circle"),"circle":("○","circle.circle"),
+                "square":("□","square.circle"),"triangle":("△","triangle.circle")]
+            let explicit:String?
+            switch symbolPrefix {
+            case "xmark": explicit="cross"
+            case "circle": explicit="circle"
+            case "square": explicit="square"
+            case "triangle": explicit="triangle"
+            default: explicit=nil
             }
-            // Use the actual system's remapped symbol/name when available, not an assumed position.
+            let labeled=words.first(where:{shapes[$0] != nil})
+            let fallback:[String:String]=["A":"cross","B":"circle","X":"square","Y":"triangle"]
+            let chosen=explicit ?? labeled ?? (actualSymbol == nil ? face.flatMap{fallback[$0]} : nil)
+            if let chosen=chosen,let shape=shapes[chosen] {
+                text=shape.0; mark=shape.0
+                if symbol == nil {symbol=shape.1}
+            }
+        } else if token.hasPrefix("b|"), family == .xbox || family == .nintendo {
+            // SF Symbols use the physical button letter, which may differ from
+            // the action or from the profile's generic name after OS remapping.
+            let letters=Set(["a","b","x","y"])
+            let explicit=symbolPrefix.flatMap{letters.contains($0) ? $0.uppercased():nil}
+            let labeled=words.count == 1 || (words.count == 2 && words.contains("button")) ? words.first(where:{letters.contains($0)})?.uppercased():nil
+            if let letter=explicit ?? labeled ?? (actualSymbol == nil ? face:nil) {
+                text=letter
+                // Nintendo uses the title's native face-button glyph parser;
+                // Xbox uses a distinguishable keycap letter in the title font.
+                // UIKit can additionally display the actual controller symbol.
+                mark=family == .nintendo ? letter:"["+letter+"]"
+                if symbol == nil {symbol=letter.lowercased()+".circle"}
+            }
+        }
+        // Standard abbreviated shoulder/trigger/menu labels, only when the OS
+        // supplied no more informative physical symbol or local button label.
+        if mark == nil,token.hasPrefix("b|"),actualSymbol == nil,localized == name {
+            let shoulders:[String:String]
+            switch family {
+            case .playStation: shoulders=[GCInputLeftShoulder:"L1",GCInputRightShoulder:"R1",GCInputLeftTrigger:"L2",GCInputRightTrigger:"R2",GCInputButtonMenu:"Options",GCInputButtonOptions:"Share"]
+            case .xbox: shoulders=[GCInputLeftShoulder:"LB",GCInputRightShoulder:"RB",GCInputLeftTrigger:"LT",GCInputRightTrigger:"RT",GCInputButtonMenu:"Menu",GCInputButtonOptions:"View"]
+            case .nintendo: shoulders=[GCInputLeftShoulder:"L",GCInputRightShoulder:"R",GCInputLeftTrigger:"ZL",GCInputRightTrigger:"ZR",GCInputButtonMenu:"+",GCInputButtonOptions:"-"]
+            case .generic: shoulders=[:]
+            }
+            if let label=shoulders[name] {text=label;mark="["+label+"]"}
         }
         if mark == nil {
             let clean=text.utf8.allSatisfy {$0>=32 && $0<=126 && $0 != 44}
             mark=clean ? "["+text+"]" : "["+name.filter {$0.isASCII && $0 != ","}+"]"
         }
-        return Source(token:token,prompt:.init(text:text,symbolName:e.sfSymbolsName,titleMark:mark),value:value)
+        return Source(token:token,prompt:.init(text:text,symbolName:symbol,titleMark:mark),value:value)
     }
     private static func discover(_ c:GCController)->[Source] {
         let p=c.physicalInputProfile
+        let family=promptFamily(c.productCategory,c.vendorName)
         var result=[Source]()
         // All named profile buttons, including vendor-specific/paddles/touchpad clicks.
         for name in p.buttons.keys.sorted() {
             guard let e=p.buttons[name] else {continue}
-            result.append(makeSource(name,e,c.productCategory,token:"b|"+name){e.value})
+            result.append(makeSource(name,e,family,token:"b|"+name){e.value})
         }
         // Named directional pads/sticks contain four directional button subelements.
         for name in p.dpads.keys.sorted() {
             guard let d=p.dpads[name] else {continue}
             let dirs:[(String,GCControllerButtonInput)] = [("up",d.up),("down",d.down),("left",d.left),("right",d.right)]
-            for (dir,e) in dirs {result.append(makeSource(name+" "+dir,e,c.productCategory,token:"d|"+name+"|"+dir){e.value})}
+            for (dir,e) in dirs {result.append(makeSource(name+" "+dir,e,family,token:"d|"+name+"|"+dir){e.value})}
         }
         // Non-pad accessibility/other axes can be assigned independently by sign.
         for name in p.axes.keys.sorted() {
             guard let e=p.axes[name] else {continue}
             let signs:[(String,Float)]=[("+",1),("-", -1)]
             for (sign,mult) in signs {
-                result.append(makeSource(name+" "+sign,e,c.productCategory,token:"x|"+name+"|"+sign){e.value*mult})
+                result.append(makeSource(name+" "+sign,e,family,token:"x|"+name+"|"+sign){e.value*mult})
             }
         }
         return result
