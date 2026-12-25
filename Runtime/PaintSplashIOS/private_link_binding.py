@@ -126,9 +126,11 @@ def verify(args):
     hooks, sites = hook_set(args.settings, r["rpx_sha256"])
     check(hooks == r.get("private_hook_files") and sites == r.get("expected_native_sites"), "native hook bundle differs from verified private binding")
     if args.inspect_device_nm:
-        proc = subprocess.run(["xcrun", "--sdk", "iphoneos", "nm", "-u", str(args.archive)], capture_output=True, text=True, check=False)
+        # Apple tool output can contain unrelated non-UTF8 bytes. Required
+        # site names are exact ASCII, so compare byte tokens without decoding.
+        proc = subprocess.run(["xcrun", "--sdk", "iphoneos", "nm", "-u", str(args.archive)], capture_output=True, check=False)
         check(proc.returncode == 0, "could not inspect actual device archive native-site references")
-        check(all(re.search(r"(?<![A-Za-z0-9_])_" + re.escape(site) + r"(?![A-Za-z0-9_])", proc.stdout) for site in sites),
+        check(all(re.search(rb"(?<![A-Za-z0-9_])_" + re.escape(site.encode("ascii")) + rb"(?![A-Za-z0-9_])", proc.stdout) for site in sites),
               "device archive lacks required native title site reference")
     # Captured by private CMake (not printed in build logs).
     print(r["rpx_sha256"])

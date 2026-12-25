@@ -33,12 +33,18 @@ if [[ "$cpu" =~ ^[0-9]+$ && "$ram" =~ ^[0-9]+$ ]] && (( cpu >= 4 && ram >= 12884
 printf 'Verified host build worker limit: %s\n' "$workers"
 cmake --build "$work/config/project" --config Release --target paintsplash --parallel "$workers"
 python3 -B - "$work" <<'PY'
-import pathlib,sys
+import json,os,pathlib,sys
 root=pathlib.Path(sys.argv[1]); project=root/'config/project'
 apps=[p for p in project.rglob('paintsplash.app') if p.is_dir() and (p/'Info.plist').is_file()]
 maps=[p for p in project.rglob('*') if p.is_file() and 'linkmap' in p.name.lower() and 'arm64' in p.name.lower() and p.suffix=='.txt']
 if len(apps)!=1 or len(maps)!=1: raise SystemExit('Expected one actual Release device app and arm64 link map')
 (root/'locations.private.txt').write_text(str(apps[0])+'\n'+str(maps[0])+'\n')
+# Only reached after the real Release Xcode build exited successfully and a
+# unique actual app/link map exists. This is NOT a QA link proof.
+marker=root/'xcode-build-succeeded.private.json'
+fd=os.open(marker,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+with os.fdopen(fd,'w') as f:
+    json.dump({'schema':'cs-native-build-succeeded-v1','app':str(apps[0].resolve(strict=True)),'link_map':str(maps[0].resolve(strict=True))},f,sort_keys=True);f.write('\n');f.flush();os.fsync(f.fileno())
 PY
 app=$(sed -n '1p' "$work/locations.private.txt"); linkmap=$(sed -n '2p' "$work/locations.private.txt")
 python3 -B "$support/packaging/check-private-binary-link.py" --app "$app" --link-map "$linkmap" \

@@ -9,8 +9,8 @@ TABLES = {
     "_g_recomp_funcs", "_g_recomp_func_count", "_g_recomp_imports",
     "_g_recomp_import_count", "_g_recomp_entry_point",
 }
-OBJ = re.compile(r'^\[\s*(\d+)\]\s+(.+)$')
-SYMBOL = re.compile(r'^0x[0-9A-Fa-f]+\s+0x[0-9A-Fa-f]+\s+\[\s*(\d+)\]\s+(\S+)\s*$')
+OBJ = re.compile(r'^\[\s*(\d+)\]\s+(.+)$', re.ASCII)
+SYMBOL = re.compile(r'^0x[0-9A-Fa-f]+\s+0x[0-9A-Fa-f]+\s+\[\s*(\d+)\]\s+(\S+)\s*$', re.ASCII)
 
 def archive_member_matches(provenance, archive):
     # Normalize the exact archive pathname, not the whole archive(member)
@@ -32,10 +32,12 @@ def check(path, archive):
     live={name:[] for name in TABLES}
     section=None
     arch=None
-    with path.open(encoding="utf-8",errors="strict") as f:
+    with path.open(encoding="utf-8",errors="surrogateescape",newline="") as f:
         for line in f:
-            line=line.strip()
-            if line.startswith("# Arch:"): arch=line.split(":",1)[1].strip()
+            line=line.strip(' \t\r\n')
+            if line.startswith("# Arch:"):
+                if arch is not None: raise ValueError("duplicate link map architecture")
+                arch=line.split(":",1)[1].strip(" \t\r\n")
             if line.startswith("# Object files:"): section="objects";continue
             if line.startswith("# Symbols:"): section="symbols";continue
             if line.startswith("# Dead Stripped Symbols:"): section="dead";continue
@@ -43,7 +45,10 @@ def check(path, archive):
             if line.startswith("#"): continue
             if section=="objects":
                 match=OBJ.match(line)
-                if match: objects[int(match.group(1))]=match.group(2)
+                if match:
+                    index=int(match.group(1))
+                    if index in objects: raise ValueError("duplicate link map object index")
+                    objects[index]=match.group(2)
             elif section=="symbols":
                 match=SYMBOL.match(line)
                 if match and match.group(2) in TABLES:
