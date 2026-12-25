@@ -28,10 +28,13 @@ jobs:
             /runtime/src/
             /runtime/include/
             /runtime/tools/
+            /runtime/shaders/
             /runtime/third_party/cemu/
             /runtime/third_party/fmt/
             /runtime/third_party/zstd/
             /runtime/third_party/lzma920/
+            /runtime/third_party/paintsplash_vk/
+            /runtime/third_party/mesa-turnip/LICENSE
             /cmake/
             /CMakeLists.txt
             /LICENSE
