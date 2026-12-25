@@ -20,6 +20,7 @@
 #include "audio_out.h"
 #include "deep_thread.h"
 #include "gameid.h"
+#include "game_state.h"
 #include "gx2/gx2.h"
 #include "one_picture.h"
 #include "platform.h"
@@ -30,11 +31,20 @@
 #import "CSIOSGamePadView.h"
 #import "CSIOSInputCoordinator.h"
 #include "CSIOSTitleVideoBridge.h"
+#include "CSIOSNativeTitlePage.h"
+#include "CSNativeMenuInputPriority.hpp"
 
 extern "C" bool cs_ios_scan_dropped_mods_at_boot(const char*,uint32_t);
 extern "C" void cs_ios_schedule_dropped_mods_scan(void);
 extern "C" bool cs_ios_bind_native_mod_picker_presenter(void*);
 extern "C" bool cs_native_tutorial_init() noexcept;
+// Both the stock Color Splash menu (where Settings is entered) and its
+// native Settings dialog own the real touchscreen. This is presentation/input
+// routing only: never create a page or alter guest state based on this flag.
+extern "C" bool cs_ios_guest_menu_owns_touch(void) {
+    return csios::nativeMenuOwnsTouch(cs_native_title_dialog_visible(),game_state::now(),
+        game_state::kOffTv,game_state::kMenu);
+}
 int fs_save_writes();
 
 namespace {

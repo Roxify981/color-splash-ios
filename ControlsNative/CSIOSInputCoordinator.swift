@@ -24,6 +24,7 @@ public final class CSIOSInputCoordinator:NSObject {
         super.init()
         overlay.frame=gameView.bounds;overlay.autoresizingMask=[.flexibleWidth,.flexibleHeight]
         gameView.addSubview(overlay)
+        overlay.nativeMenuOwnsTouch={cs_ios_guest_menu_owns_touch()}
         overlay.onMaskChanged={cs_ps_input_mask($0)}
         overlay.onAxesChanged={a in cs_ps_input_analog(a.lx,a.ly,a.rx,a.ry)}
         overlay.onVirtualPointerCancelled={cs_ps_input_cancel_virtual()}
@@ -53,7 +54,7 @@ public final class CSIOSInputCoordinator:NSObject {
             _=overlay.resignFirstResponder()
         } else {
             cs_ps_input_enable(true)
-            overlay.setTitleDialogVisible(cs_native_title_dialog_visible())
+            overlay.setTitleDialogVisible(cs_ios_guest_menu_owns_touch())
             overlay.setGameplayInputEnabled(true)
             if overlay.window != nil {_=overlay.becomeFirstResponder()}
             publishPrompts()
@@ -62,7 +63,7 @@ public final class CSIOSInputCoordinator:NSObject {
     @objc(heartbeatAtTimestamp:)
     public func heartbeatAtTimestamp(_ timestamp:CFTimeInterval){
         guard !stopped,active else{return}
-        overlay.setTitleDialogVisible(cs_native_title_dialog_visible())
+        overlay.setTitleDialogVisible(cs_ios_guest_menu_owns_touch())
         cs_ps_input_heartbeat_at(timestamp)
         accessories.heartbeat(controller:overlay.promptInput == .controller ? overlay.activeHardwareController : nil)
         if overlay.window != nil && !overlay.isFirstResponder {_=overlay.becomeFirstResponder()}

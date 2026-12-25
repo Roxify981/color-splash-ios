@@ -3,7 +3,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 build=$(mktemp -d "${TMPDIR:-/tmp}/color-splash-qa.XXXXXXXX")
-trap 'rm -f -- "$build"/{host,clock,clock-host,joined,viewport,input,scale,cache,policy,bridge,pointer,archive-importer.so,title-mods,mod-overlay,mods-integration,title-settings,title-renderer,guest-pointer,pointer.o,display-adapter,scale.o,viewport.o,native-mailbox,native-input,native-accessories,native-prompts,native-modmount,native-page,native-controls-page,native-mod-page,native-mod-provider}; rmdir -- "$build"' EXIT
+trap 'rm -f -- "$build"/{host,clock,clock-host,joined,viewport,input,scale,cache,policy,bridge,pointer,archive-importer.so,title-mods,mod-overlay,mods-integration,title-settings,title-renderer,guest-pointer,pointer.o,display-adapter,scale.o,viewport.o,native-mailbox,native-input,native-accessories,native-prompts,native-modmount,native-page,native-controls-page,native-mod-page,native-mod-provider,native-menu-input-priority}; rmdir -- "$build"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
 cxx=("${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -pedantic)
 cc=("${CC:-cc}" -std=c11 -Wall -Wextra -Werror -pedantic)
@@ -57,6 +57,10 @@ fi
 if [[ -f Runtime/PaintSplashIOS/native_page_test.cpp ]]; then
     "${cxx[@]}" -pthread -IRuntime/PaintSplashIOS Runtime/PaintSplashIOS/CSIOSNativeTitlePage.cpp Runtime/PaintSplashIOS/native_page_test.cpp -o "$build/native-page"
     "$build/native-page"
+fi
+if [[ -f Runtime/PaintSplashIOS/native_menu_input_priority_test.cpp ]]; then
+    "${cxx[@]}" -IRuntime/PaintSplashIOS Runtime/PaintSplashIOS/native_menu_input_priority_test.cpp -o "$build/native-menu-input-priority"
+    "$build/native-menu-input-priority"
 fi
 if [[ -f ControlsNative/Tests/test_title_controls_page.cpp ]]; then
     "${cxx[@]}" -pthread -DPAINTSPLASH_IOS_NATIVE_INPUT=1 -IControlsNative -ITiming/TitleMenuBridge -IRuntime/PaintSplashIOS ControlsNative/CSControlsMailbox.cpp ControlsNative/CSTitleControlRows.cpp ControlsNative/CSTitleControlsPage.cpp Runtime/PaintSplashIOS/CSIOSNativeTitlePage.cpp ControlsNative/Tests/test_title_controls_page.cpp -o "$build/native-controls-page"

@@ -17,6 +17,8 @@ import PadInputState
     private var keyCapture:(action:PadAction,append:Bool,authorize:()->Bool,done:(InputPrompt)->Void)?
     private var pendingModifier:KeyboardChord?
     public var onLayoutFinished: (() -> Void)?
+    /// Live title menu ownership, checked at hit-test time rather than only at a display heartbeat.
+    public var nativeMenuOwnsTouch: (() -> Bool)?
     public private(set) var profile: ControlProfile
     public private(set) var heldMask: UInt32 = 0
     private var state = PadSources()
@@ -244,7 +246,7 @@ import PadInputState
     public override func hitTest(_ p:CGPoint,with event:UIEvent?) -> UIView? {
         guard !isHidden,alpha>0.01,isUserInteractionEnabled,point(inside:p,with:event) else {return nil}
         if edit && done.frame.contains(p) {return done}
-        if !edit && (hardwareConnected || !gameplayEnabled || titleDialogVisible) {return nil}
+        if !edit && (hardwareConnected || !gameplayEnabled || titleDialogVisible || nativeMenuOwnsTouch?() == true) {return nil}
         return edit || action(at:p) != nil ? self : nil
     }
     public override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
