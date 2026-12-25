@@ -17,8 +17,10 @@ int main(){
     FILE* staged=std::fopen(p1.c_str(),"wb");assert(staged);
     assert(std::fputs("synthetic new complete record",staged)>=0);
     assert(cs_native_save::flushDurable(staged));
-    // SAVEFlushQuota may flush an open transaction, but cannot publish it.
+    // A plain stream flush is not the explicit guest quota checkpoint.
     assert(get(save)=="synthetic last complete record");
+    assert(cs_native_save::checkpointQuota(staged,p1.string(),save.string(),false));
+    assert(get(save)=="synthetic new complete record"&&fs::exists(p1));
     assert(cs_native_save::closeCommit(staged,p1.string(),save.string(),false));
     assert(!fs::exists(p1)&&get(save)=="synthetic new complete record");
     // A failed native write, even if some temporary bytes are present, does

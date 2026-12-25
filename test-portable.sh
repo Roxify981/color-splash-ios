@@ -3,7 +3,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 build=$(mktemp -d "${TMPDIR:-/tmp}/color-splash-qa.XXXXXXXX")
-trap 'rm -f -- "$build"/{host,clock,clock-host,joined,viewport,input,scale,cache,policy,bridge,pointer,archive-importer.so,title-mods,mod-overlay,mods-integration,title-settings,title-renderer,guest-pointer,pointer.o,display-adapter,scale.o,viewport.o,native-mailbox,native-input,native-accessories,native-prompts,native-modmount,native-page,native-controls-page,native-mod-page,native-mod-provider,native-menu-input-priority,battle-button-mode,battle-keyboard}; rmdir -- "$build"' EXIT
+trap 'rm -f -- "$build"/{host,clock,clock-host,joined,viewport,input,scale,cache,policy,bridge,pointer,archive-importer.so,title-mods,mod-overlay,mods-integration,title-settings,title-renderer,guest-pointer,pointer.o,display-adapter,scale.o,viewport.o,native-mailbox,native-input,native-accessories,native-prompts,native-modmount,native-page,native-controls-page,native-mod-page,native-mod-provider,native-menu-input-priority,battle-button-mode,battle-keyboard,native-save}; rmdir -- "$build"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
 cxx=("${CXX:-c++}" -std=c++17 -Wall -Wextra -Werror -pedantic)
 cc=("${CC:-cc}" -std=c11 -Wall -Wextra -Werror -pedantic)
@@ -62,6 +62,8 @@ if [[ -f Runtime/PaintSplashIOS/native_page_test.cpp ]]; then
 fi
 "${cxx[@]}" -IRuntime/PaintSplashIOS Runtime/PaintSplashIOS/battle_button_mode_test.cpp -o "$build/battle-button-mode"
 "$build/battle-button-mode"
+"${cxx[@]}" -IRuntime/PaintSplashIOS Runtime/PaintSplashIOS/native_save_test.cpp -o "$build/native-save"
+"$build/native-save"
 if [[ -f Runtime/PaintSplashIOS/native_menu_input_priority_test.cpp ]]; then
     "${cxx[@]}" -IRuntime/PaintSplashIOS Runtime/PaintSplashIOS/native_menu_input_priority_test.cpp -o "$build/native-menu-input-priority"
     "$build/native-menu-input-priority"
