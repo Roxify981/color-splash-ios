@@ -17,8 +17,8 @@ rm -- "$work/input.identity"
 settings="$work/input/native-hooks"; binding="$work/input/binding.json"; archive="$work/input/title.a"
 python3 -B "$support/Runtime/PaintSplashIOS/private_link_binding.py" verify --archive "$archive" --binding "$binding" --settings "$settings" --inspect-device-nm >/dev/null
 # Old identity is verified above before the surgical single-hook update.
-python3 -B "$support/packaging/rebind-r5-settings.py" "$work/input"
-unset CS_PRIVATE_R5_SETTINGS_B64
+python3 -B "$support/packaging/rebind-r6-settings.py" "$work/input"
+unset CS_PRIVATE_R6_SETTINGS_B64
 python3 -B "$support/Runtime/PaintSplashIOS/private_link_binding.py" verify --archive "$archive" --binding "$binding" --settings "$settings" --inspect-device-nm >/dev/null
 git -C "$upstream" apply --check "$settings/battle-marks-native-settings-and-prompts.patch"
 git -C "$upstream" apply "$settings/battle-marks-native-settings-and-prompts.patch"
@@ -57,8 +57,8 @@ python3 -B "$support/packaging/check-private-binary-link.py" --app "$app" --link
 
 # Require the live link proof to match the newly verified binding. Add this
 # receipt only after actual Xcode link and the existing native-site ownership QA.
-python3 -B - "$work" <<'PYR5'
-import hashlib,json,pathlib,sys
+python3 -B - "$work" <<'PYR6'
+import hashlib,json,pathlib,sys,plistlib
 w=pathlib.Path(sys.argv[1])
 p=w/'link-proof.json'
 proof=json.loads(p.read_text())
@@ -66,9 +66,17 @@ binding=w/'input'/'binding.json'
 b=json.loads(binding.read_text())
 h=hashlib.sha256(binding.read_bytes()).hexdigest()
 assert h != '635f0bf6c0ebd1b8ad3186d7d128c0daf7c35538294abed115912c51f8d47c9a'
-assert b['private_hook_files']['CSNativeSettingsGuest.cpp']=='8e0c6fcbf5068aacb47e2f15b6d8718fcab034d9d817157c7f442da7d2e07065'
+assert b['private_hook_files']['CSNativeSettingsGuest.cpp']=='565d40885f4225009254fad7facb39c5f053bd0448058829c72141d37754d634'
 assert proof['binding_sha256']==h
-proof['r5_settings_hook_sha256']=b['private_hook_files']['CSNativeSettingsGuest.cpp']
+app,mapfile=(w/'locations.private.txt').read_text().splitlines()
+app=pathlib.Path(app); binary=(app/'paintsplash').read_bytes()
+info=plistlib.loads((app/'Info.plist').read_bytes())
+assert info['CFBundleShortVersionString']=='0.1.6' and info['CFBundleVersion']=='6'
+assert b'ColorSplash-R6-Diagnostics.txt' in binary or 'ColorSplash-R6-Diagnostics.txt'.encode('utf-16le') in binary
+assert '_cs_ios_settings_trace' in pathlib.Path(mapfile).read_text()
+proof['r6_diagnostic_callback_linked']=True
+proof['r6_build_version']='0.1.6/6'
+proof['r6_settings_hook_sha256']=b['private_hook_files']['CSNativeSettingsGuest.cpp']
 proof['r5_cold_cache_patch_sha256']='8f34f572becbbae715dacebcb055dab3152a4341c7d91b821cee961004858e4a'
 p.write_text(json.dumps(proof,indent=2,sort_keys=True)+'\n')
-PYR5
+PYR6
