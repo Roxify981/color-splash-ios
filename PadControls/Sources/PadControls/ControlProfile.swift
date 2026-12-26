@@ -29,11 +29,19 @@ public struct KeyboardChord: Codable, Equatable {
     }
     init(hid:Int,modifiers:UInt,label:String) {self.hid=hid;self.modifiers=modifiers;self.label=label}
     @MainActor static func modifierBits(_ k:UIKey)->UInt {
-        let all:UIKeyModifierFlags = [.shift,.control,.alternate,.command,.alphaShift]
+        let all:UIKeyModifierFlags = [.shift,.control,.alternate,.command]
         return UInt(truncatingIfNeeded:k.modifierFlags.intersection(all).rawValue)
     }
+    // Caps Lock is a toggle state, never part of a gameplay binding chord.
+    // Normalize old profiles captured when Caps Lock was on as well.
+    static func normalizedModifiers(_ flags:UInt)->UInt {
+        flags & ~UInt(truncatingIfNeeded:UIKeyModifierFlags.alphaShift.rawValue)
+    }
+    var withoutCapsLock:Self {
+        Self(hid:hid,modifiers:Self.normalizedModifiers(modifiers),label:label)
+    }
     public var isModifier:Bool {(224...231).contains(hid)}
-    @MainActor public func matches(_ key:UIKey)->Bool {hid==Int(key.keyCode.rawValue) && modifiers==Self.modifierBits(key)}
+    @MainActor public func matches(_ key:UIKey)->Bool {hid==Int(key.keyCode.rawValue) && Self.normalizedModifiers(modifiers)==Self.modifierBits(key)}
 }
 public struct ControlBinding: Codable, Equatable {
     public var action: Int
@@ -60,10 +68,18 @@ public struct ControlProfile: Codable {
     @MainActor public mutating func bind(_ action:PadAction, key:UIKey?, append:Bool = false) {
         bind(action,chord:key.map{KeyboardChord(key:$0)},append:append)
     }
+    private static func canonicalChords(_ chords:[KeyboardChord])->[KeyboardChord] {
+        var result:[KeyboardChord] = []
+        for chord in chords {
+            let c=chord.withoutCapsLock
+            if !result.contains(where:{$0.hid==c.hid && $0.modifiers==c.modifiers}) {result.append(c)}
+        }
+        return result
+    }
     public mutating func bind(_ action:PadAction,chord:KeyboardChord?,append:Bool = false) {
         let i=action.rawValue
-        var keys=append ? bindings[i].chords : []
-        if let c=chord, !keys.contains(where:{$0.hid==c.hid && $0.modifiers==c.modifiers}) {keys.append(c)}
+        var keys=append ? Self.canonicalChords(bindings[i].chords) : []
+        if let c=chord?.withoutCapsLock, !keys.contains(where:{$0.hid==c.hid && $0.modifiers==c.modifiers}) {keys.append(c)}
         bindings[i].keyboard=keys
         bindings[i].hid=keys.first?.hid
         bindings[i].keyName=keys.first?.label ?? ""
@@ -106,6 +122,12 @@ public struct ControlProfile: Codable {
         for (i,b) in p.bindings.enumerated() {
             guard b.action == i,b.nx.isFinite,b.ny.isFinite,b.diameter.isFinite,
                   (0...1).contains(b.nx),(0...1).contains(b.ny),(44...96).contains(b.diameter) else {return .defaults}
+        }
+        for i in p.bindings.indices where p.bindings[i].keyboard != nil {
+            let keys=Self.canonicalChords(p.bindings[i].chords)
+            p.bindings[i].keyboard=keys
+            p.bindings[i].hid=keys.first?.hid
+            p.bindings[i].keyName=keys.first?.label ?? ""
         }
         return p
     }

@@ -1,0 +1,42 @@
+--- a/runtime/src/vk/vk_draw.cpp
++++ b/runtime/src/vk/vk_draw.cpp
+@@ -4329,6 +4329,16 @@
+ // the game holds without frames (gx2::warm_while_held, every ~20 ms): the startup warming with
+ // every compile thread busy, nothing of the game's to keep smooth
++#ifdef PAINTSPLASH_TARGET_IOS
++static std::atomic<bool> g_iosHeldWarmIdle{false};
++bool ios_cache_warm_idle() {return g_iosHeldWarmIdle.load(std::memory_order_acquire);}
++#endif
+ void cache_warm_held() {
++#ifdef PAINTSPLASH_TARGET_IOS
++    // Known cached recipes while the guest is explicitly held. Do not saturate
++    // the M-series CPU or alter urgent in-game compile worker scheduling.
++    static const int maxInFlight = 2;
++#else
+     static const int maxInFlight = 16;
++#endif
+     g_cache_replaying = true;
+     for (int n = 0; n < 16 && !g_deferred_modules.empty() && g_compiles_in_flight < maxInFlight;) {
+@@ -4339,7 +4349,11 @@
+     g_cache_replaying = false;
+     build_pending_pipelines(16, maxInFlight);
++    const bool idle = g_pending_pipelines.empty() && g_deferred_modules.empty() && g_compiles_in_flight == 0;
++#ifdef PAINTSPLASH_TARGET_IOS
++    g_iosHeldWarmIdle.store(idle,std::memory_order_release);
++#endif
+     static double t0 = now_ms();
+     static bool logged = false;
+-    if (!logged && g_pending_pipelines.empty() && g_deferred_modules.empty() && g_compiles_in_flight == 0) {
++    if (!logged && idle) {
+         logged = true;
+         LOG("[gfx] shader cache warmed while the game waited: %zu pipelines built, %zu unresolved, %.1f s", g_recipes_built,
+--- a/runtime/src/gx2/gx2.h
++++ b/runtime/src/gx2/gx2.h
+@@ -51,4 +51,7 @@
+ bool picture_wanted();
+ void cache_warm_held();          // the game holds without frames: more of the shader cache warming at once
++#ifdef PAINTSPLASH_TARGET_IOS
++bool ios_cache_warm_idle();       // atomically published by renderer-held warming
++#endif
+ // a render target of the TV picture's shape (not the GamePad's 854x480)
+ bool target_is_tv(uint32_t w, uint32_t h);

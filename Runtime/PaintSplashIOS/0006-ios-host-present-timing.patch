@@ -1,0 +1,22 @@
+--- a/runtime/src/vk/vk_device.cpp
++++ b/runtime/src/vk/vk_device.cpp
+@@ -49,4 +49,7 @@
+ #include "vk_vsync.h"
+ 
++#ifdef PAINTSPLASH_TARGET_IOS
++extern "C" void cs_ios_perf_on_present() noexcept;
++#endif
+ namespace gfx {
+ Renderer R;
+@@ -1897,5 +1900,10 @@
+ // performance overlay: frames presented (game frames, or with frame generation all presented frames)
+ std::atomic<uint64_t> g_presents{0};
+-void count_present() { g_presents.fetch_add(1, std::memory_order_relaxed); }
++void count_present() {
++    g_presents.fetch_add(1, std::memory_order_relaxed);
++#ifdef PAINTSPLASH_TARGET_IOS
++    cs_ios_perf_on_present();
++#endif
++}
+ std::atomic<VkResult> g_present_failed{VK_SUCCESS}, g_drc_present_failed{VK_SUCCESS};
+ 

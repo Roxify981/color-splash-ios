@@ -4,6 +4,9 @@
 #include <cmath>
 #include <string>
 using namespace csios;
+static bool hints=false;static unsigned hintWrites=0;
+extern "C" bool cs_ios_battle_hints_enabled() noexcept{return hints;}
+extern "C" void cs_ios_set_battle_hints(bool v) noexcept{hints=v;++hintWrites;}
 static CSControlsRequest take(uint32_t op){
     CSControlsRequest r{};assert(cs_controls_take(&r)&&r.operation==op);return r;
 }
@@ -24,9 +27,18 @@ int main(){
     auto o=take(CS_CM_OPEN);reply(o);page.poll(g);
     auto s=take(CS_CM_SNAPSHOT);snapshot(s);page.poll(g);
     assert(page.presentation().labels[0]=="Keyboard");
+    assert(page.presentation().labels[3]=="Battle hints: OFF"&&page.presentation().enabled[3]);
+    assert(page.activate(g+1,NativeControlSlot::Secondary0)==ControlPageResult::inactive&&hintWrites==0);
+    assert(page.activate(g,NativeControlSlot::Secondary0)==ControlPageResult::handled);
+    assert(hints&&hintWrites==1&&page.presentation().labels[3]=="Battle hints: ON");
+    assert(page.activate(g,NativeControlSlot::Secondary0)==ControlPageResult::handled);
+    assert(!hints&&hintWrites==2&&page.presentation().labels[3]=="Battle hints: OFF");
     assert(page.activate(g+1,NativeControlSlot::Primary0)==ControlPageResult::inactive);
     assert(page.activate(g,NativeControlSlot::Primary0)==ControlPageResult::handled); // keyboard
     assert(page.presentation().detail=="[(] +1");
+    assert(page.presentation().labels[3]=="Previous");
+    assert(page.activate(g,NativeControlSlot::Secondary0)==ControlPageResult::handled&&hintWrites==2);
+    assert(page.activate(g,NativeControlSlot::Secondary1)==ControlPageResult::handled);
     assert(page.activate(g,NativeControlSlot::Secondary1)==ControlPageResult::handled);
     assert(page.activate(g,NativeControlSlot::Primary0)==ControlPageResult::handled);
     auto k=take(CS_CM_CAPTURE_KEY);assert(k.action==1&&k.flags==0);reply(k,CS_CM_PENDING);page.poll(g);

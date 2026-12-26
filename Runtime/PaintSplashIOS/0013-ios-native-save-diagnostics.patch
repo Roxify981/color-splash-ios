@@ -1,0 +1,214 @@
+--- a/runtime/src/hle/fs.cpp
++++ b/runtime/src/hle/fs.cpp
+@@ -14,6 +14,7 @@
+ #include <cstring>
+ #include <strings.h>
+ #include <atomic>
++#include <algorithm>
+ #include <chrono>
+ #include <filesystem>
+ #include <mutex>
+@@ -32,6 +33,7 @@
+ #include "os_time.h"
+ #ifdef PAINTSPLASH_TARGET_IOS
+ #include "CSNativeSaveIO.hpp"
++extern "C" void cs_ios_save_trace(const char*,unsigned,unsigned,unsigned) noexcept;
+ #endif
+ 
+ namespace {
+@@ -78,6 +80,24 @@
+     }
+     return tmp;
+ }
++
++#ifdef PAINTSPLASH_TARGET_IOS
++unsigned native_save_kind(const std::string& p) {
++    if (p.rfind("/vol/save/", 0) != 0) return 0;
++    const auto name = p.substr(p.rfind('/') + 1);
++    return name == "data00.bin" ? 1 : name == "pr.bin" ? 2 : 3;
++}
++unsigned native_save_bytes(const std::string& p) {
++    struct stat st{};
++    return stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 ?
++        static_cast<unsigned>(std::min<uint64_t>(static_cast<uint64_t>(st.st_size), UINT32_MAX)) : UINT32_MAX;
++}
++unsigned native_save_error(int32_t status) { return status < 0 ? static_cast<unsigned>(-int64_t(status)) : 0; }
++bool native_save_directory_ready(const std::string& p) {
++    struct stat st{};
++    return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && access(p.c_str(), W_OK | X_OK) == 0;
++}
++#endif
+ 
+ struct OpenDir {
+     DIR* d;  // null: a folder only mod packs have
+@@ -261,10 +281,20 @@
+ int32_t open_file(const std::string& gpath, const std::string& mode, uint32_t out_handle) {
+     std::string hp = host_path(gpath);
+     struct stat st;
+-    if (stat(hp.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return FS_NOT_FILE;
++#ifdef PAINTSPLASH_TARGET_IOS
++    const unsigned saveKind = native_save_kind(gpath);
++    auto tracedOpen = [&](int32_t status) {
++        if(saveKind) cs_ios_save_trace("save-open", saveKind, native_save_error(status),
++            status == FS_OK ? native_save_bytes(hp) : UINT32_MAX);
++        return status;
++    };
++#else
++    auto tracedOpen = [](int32_t status){return status;};
++#endif
++    if (stat(hp.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return tracedOpen(FS_NOT_FILE);
+     const bool writable = mode.find_first_of("wa+") != std::string::npos;
+ #ifdef PAINTSPLASH_TARGET_IOS
+-    if (writable && !cs_ios_content_mods::writableGuestPath(gpath)) return FS_ACCESS_ERROR;
++    if (writable && !cs_ios_content_mods::writableGuestPath(gpath)) return tracedOpen(FS_ACCESS_ERROR);
+ #endif
+     const bool save = gpath.rfind("/vol/save/", 0) == 0;
+     if (writable) {
+@@ -276,7 +306,7 @@
+         unlink((hp + ".own").c_str());
+         if ((part = prepare_temp(final_host = hp, mode[0] != 'w')).empty()) {
+             note_save_failure(final_host);
+-            return FS_ACCESS_ERROR;
++            return tracedOpen(FS_ACCESS_ERROR);
+         }
+         hp = part;
+     }
+@@ -284,7 +314,7 @@
+     if (m.find('b') == std::string::npos) m += "b";
+     FILE* f = fopen(hp.c_str(), m.c_str());
+     TRACE("[fs] open %s (%s) -> %s", gpath.c_str(), mode.c_str(), f ? "ok" : "not found");
+-    if (!f) { unlink(part.c_str()); note_save_failure(final_host); return FS_NOT_FOUND; }
++    if (!f) { unlink(part.c_str()); note_save_failure(final_host); return tracedOpen(FS_NOT_FOUND); }
+     // a written file (the saves): group read/write plus read for others, so a sync tool's copy of it stays readable
+     // for this app (issue #70; no other app can enter files/ anyway)
+     if (mode.find_first_of("wa+") != std::string::npos && fstat(fileno(f), &st) == 0 && st.st_uid == getuid() &&
+@@ -294,7 +324,7 @@
+     uint32_t h = g_next_handle++;
+     g_files[h] = {f, gpath, m, final_host, part};
+     st32(out_handle, h);
+-    return FS_OK;
++    return tracedOpen(FS_OK);
+ }
+ 
+ FILE* file(uint32_t h) {
+@@ -445,8 +475,22 @@
+     static std::once_flag once;
+     std::call_once(once, [] {
+         std::error_code ec;
+-        for (auto it = std::filesystem::recursive_directory_iterator(config::save_dir, ec); it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+-            if (hidden(it->path().filename().string())) std::filesystem::remove(it->path(), ec);
++#ifdef PAINTSPLASH_TARGET_IOS
++        unsigned orphanCount = 0, finalCount = 0;
++#endif
++        for (auto it = std::filesystem::recursive_directory_iterator(config::save_dir, ec); it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
++            const auto name=it->path().filename().string();
++#ifdef PAINTSPLASH_TARGET_IOS
++            if (hidden(name)) ++orphanCount;
++            else if(name=="data00.bin" || name=="pr.bin") {
++                if(finalCount++ < 16) cs_ios_save_trace("save-boot-file",name=="data00.bin"?1u:2u,0,native_save_bytes(it->path().string()));
++            }
++#endif
++            if (hidden(name)) std::filesystem::remove(it->path(), ec);
++        }
++#ifdef PAINTSPLASH_TARGET_IOS
++        cs_ios_save_trace("save-boot-summary",finalCount,ec?1u:0u,orphanCount);
++#endif
+         static const std::string languages = "\"ja\",\r\n\"en\",\r\n\"fr\",\r\n\"de\",\r\n\"it\",\r\n\"es\",\r\n\"zh\",\r\n\"ko\",\r\n\"nl\",\r\n\"pt\",\r\n\"ru\",\r\n\"zh\",\r\n";
+         std::string lang = host_path("/vol/storage_mlc01/sys/title/0005001b/1005c000/content/language.txt");
+         std::string have;
+@@ -570,6 +614,10 @@
+             status = FS_MEDIA_ERROR;
+         }
+ #endif
++#ifdef PAINTSPLASH_TARGET_IOS
++        if (native_save_kind(of.path)) cs_ios_save_trace("save-close",native_save_kind(of.path),native_save_error(status),
++            of.final_host.empty()?UINT32_MAX:native_save_bytes(of.final_host));
++#endif
+         if (!of.final_host.empty()) {
+             std::lock_guard<std::mutex> lk(g_fs_mutex);
+             g_committing--;
+@@ -651,6 +699,10 @@
+     if (!size) { ret_cmd(c, arg(c, 1), 0); return; }
+     size_t total = (size_t)size * count;
+     size_t n;
++#ifdef PAINTSPLASH_TARGET_IOS
++    const unsigned saveKind=native_save_kind(guest_path(arg(c,5)));
++    bool saveWriteFailed=false;
++#endif
+     {
+         BlockingScope b;
+         if (src) {
+@@ -668,7 +720,16 @@
+         }
+         bool flushed = fflush(f) == 0;
+         if (n != total || !flushed) { std::lock_guard<std::mutex> lk(g_fs_mutex); auto it = g_files.find(arg(c, 5)); if (it != g_files.end()) it->second.failed = true; }
+-    }
++#ifdef PAINTSPLASH_TARGET_IOS
++        saveWriteFailed=saveKind && !flushed;
++        if(saveKind) cs_ios_save_trace("save-write",saveKind,flushed?(n==total?0u:1u):2u,static_cast<unsigned>(n));
++#endif
++    }
++#ifdef PAINTSPLASH_TARGET_IOS
++    // A full fwrite followed by fflush failure must not report full success.
++    // Keep ordinary non-save behavior and existing short-write count semantics.
++    if(saveWriteFailed){ret_cmd(c,arg(c,1),(uint32_t)FS_MEDIA_ERROR);return;}
++#endif
+     ret_cmd(c, arg(c, 1), (uint32_t)(n / size));
+ }
+ 
+@@ -775,6 +836,9 @@
+     slot = arg(c, idx) & 0xFF;
+     std::lock_guard<std::mutex> lk(g_fs_mutex);
+     if (slot == 0xFF || (slot == 1 && g_save_initialized)) return true;
++#ifdef PAINTSPLASH_TARGET_IOS
++    cs_ios_save_trace("save-slot-rejected",slot,g_save_initialized?1u:0u,0);
++#endif
+     ret(c, FS_NOT_FOUND);
+     return false;
+ }
+@@ -840,8 +904,16 @@
+     std::lock_guard<std::mutex> lk(g_fs_mutex);
+     make_parent_dirs(host_path("/vol/save/common/x"));
+     make_parent_dirs(host_path("/vol/save/user/x"));
++#ifdef PAINTSPLASH_TARGET_IOS
++    const bool commonReady=native_save_directory_ready(host_path("/vol/save/common"));
++    const bool userReady=native_save_directory_ready(host_path("/vol/save/user"));
++    g_save_initialized=commonReady&&userReady;
++    cs_ios_save_trace("save-init",commonReady?1u:0u,userReady?1u:0u,0);
++    ret(c,g_save_initialized?0:(uint32_t)FS_ACCESS_ERROR);
++#else
+     g_save_initialized = true;
+     ret(c, 0);
++#endif
+ }
+ HLE(nn_save, SAVEShutdown) {
+     std::lock_guard<std::mutex> lk(g_fs_mutex);
+@@ -853,13 +925,27 @@
+     uint32_t slot;
+     if (!save_slot_arg(c, 0, slot)) return;
+     make_parent_dirs(host_path(save_path(slot, "x")));
++#ifdef PAINTSPLASH_TARGET_IOS
++    const bool ready=native_save_directory_ready(host_path(save_path(slot,"")));
++    cs_ios_save_trace("save-init-dir",slot,ready?0u:1u,0);
++    ret(c,ready?0:(uint32_t)FS_ACCESS_ERROR);
++#else
+     ret(c, 0);
++#endif
+ }
+ HLE(nn_save, SAVEFlushQuota) {
+     uint32_t slot;
+     if (!save_slot_arg(c, 2, slot)) return;
+     std::lock_guard<std::mutex> lk(g_fs_mutex);
+-    bool ok = save_flush_files_locked(slot == 0xFF ? "/vol/save/common" : "/vol/save/user", true);
++    const std::string prefix=slot == 0xFF ? "/vol/save/common" : "/vol/save/user";
++#ifdef PAINTSPLASH_TARGET_IOS
++    unsigned pending=0;
++    for(const auto& kv:g_files) if(!kv.second.final_host.empty() && kv.second.path.rfind(prefix+"/",0)==0) ++pending;
++#endif
++    bool ok = save_flush_files_locked(prefix, true);
++#ifdef PAINTSPLASH_TARGET_IOS
++    cs_ios_save_trace("save-quota",slot,ok?0u:1u,pending);
++#endif
+     ret(c, ok ? 0 : (uint32_t)FS_MEDIA_ERROR);
+ }
+ HLE(nn_save, SAVEOpenFile) {

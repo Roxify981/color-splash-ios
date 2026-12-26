@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 #include <vector>
+extern "C" bool cs_ios_battle_hints_enabled() noexcept;
+extern "C" void cs_ios_set_battle_hints(bool) noexcept;
 namespace csios {
 namespace {
 // Bound by the verified native dialog's 32-byte header/detail fields.
@@ -131,6 +133,7 @@ ControlPageResult TitleControlsPage::activate(uint64_t page,NativeControlSlot sl
         if(slot==NativeControlSlot::Primary0)view_=View::keyboard;
         else if(slot==NativeControlSlot::Primary1){view_=View::devices;device_=0;dirty_=true;}
         else if(slot==NativeControlSlot::Primary2)view_=View::touch;
+        else if(slot==NativeControlSlot::Secondary0){cs_ios_set_battle_hints(!cs_ios_battle_hints_enabled());return ControlPageResult::handled;}
         else return ControlPageResult::rejected;
         row_=0;status_.clear();return ControlPageResult::handled;
     }
@@ -173,7 +176,7 @@ ControlPagePresentation TitleControlsPage::presentation()const{
     if(capture_){p.heading="Remap controls";p.detail="Press the desired input";p.labels[5]="Cancel";p.enabled[5]=!pending_;return p;}
     if(!rows_)return p;
     const bool locked=busy()||dirty_;
-    if(view_==View::kind){p.detail="Choose input type";p.enabled={true,true,true,false,false,true};if(locked)p.enabled={false,false,false,false,false,true};return p;}
+    if(view_==View::kind){p.detail="Choose input type";p.labels[3]=cs_ios_battle_hints_enabled()?"Battle hints: ON":"Battle hints: OFF";p.labels[4]="";p.enabled={true,true,true,true,false,true};if(locked)p.enabled={false,false,false,false,false,true};return p;}
     if(view_==View::devices){
         p.heading="Choose controller";p.labels={"Select","Refresh","","Previous","Next","Back"};
         if(device_<rows_->devices.size()){

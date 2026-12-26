@@ -1,0 +1,62 @@
+--- a/runtime/src/menu_pad.cpp
++++ b/runtime/src/menu_pad.cpp
+@@ -13,4 +13,8 @@
+ #include "release.h"
+ #include "runtime.h"
++
++#ifdef PAINTSPLASH_TARGET_IOS
++extern "C" void cs_ios_settings_trace(const char*,unsigned,unsigned,unsigned) noexcept;
++#endif
+ 
+ namespace menu_pad {
+@@ -672,4 +676,22 @@
+     const uint32_t menu = ld32(kMenu), state = game_state::now();
+     const bool in_menu = ok(menu) && ld32(menu) == 2, one = state & game_state::kOffTv, fights = state & game_state::kBattle;
++    // Scope ownership to the live choosing phase; never retain an auxiliary target across it.
++    static bool choosing_last = false;
++    const bool choosing_now = one && fights && (state & game_state::kChoosing);
++    const auto trace_battle_up = [&](unsigned reason) {
++#ifdef PAINTSPLASH_TARGET_IOS
++        if(!fights||!(pressed&input::kUp))return;
++        const uint32_t ui=ld32(kBattleUi), step_now=ok(ui)?ld32(ui+kBattleStep):0;
++        const unsigned flags=1u|((pad.buttons&input::kUp)?2u:0u)|(choosing_now?4u:0u)|
++            (g_on_card?8u:0u)|(g_kept_way?16u:0u)|(one?32u:0u);
++        cs_ios_settings_trace("battle-up-route",step_now,flags,reason);
++#else
++        (void)reason;
++#endif
++    };
++    const auto reset_battle_focus = [&] {
++        g_on_card = true; g_at = {}; g_kept_way = false; g_repeat = {}; g_missing = 0;
++    };
++    if (choosing_now != choosing_last) {reset_battle_focus(); choosing_last = choosing_now;}
+     g_kept_dirs &= pad.buttons;
+     if (easy && (pressed & input::kDown) && (state & (game_state::kReady | game_state::kMenu | game_state::kBattle | game_state::kCutout | game_state::kWorldMap)) == game_state::kReady) {
+@@ -687,9 +709,12 @@
+         g_shared_a = false;
+         g_finger = {};
++        trace_battle_up(1);
+         return show({});
+     }
+     if (pad.touch) {
++        if (choosing_now) reset_battle_focus();
+         g_by_finger = true;
+         g_finger = {};
++        trace_battle_up(2);
+         return show({});
+     }
+@@ -700,4 +725,5 @@
+         pad.buttons &= ~(kDirs | kShoulders | input::kA);
+         pad.lx = pad.ly = 0;
++        trace_battle_up(3);
+         return;
+     }
+@@ -706,5 +732,7 @@
+         g_tabs_due = 0;
+         g_shared_a = false;
+-        return battle(pad, pressed, state);
++        battle(pad, pressed, state);
++        trace_battle_up(0);
++        return;
+     }
+     if (in_menu) return game_menu(c, menu, pad, pressed, easy);

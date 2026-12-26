@@ -11,6 +11,8 @@
 namespace {
 constexpr size_t maxFieldBytes=4096,maxOutputUnits=4096;
 std::atomic<uint64_t> glyphReplacements{0};
+// Set once from UIKit before guest boot, not an input-profile or gameplay mode.
+std::atomic<unsigned> screenDevice{0};
 struct Entry {bool bound=false;std::vector<uint16_t> text,title;std::string symbol;};
 struct Snapshot {uint64_t revision=0;uint32_t source=0;std::array<Entry,CS_TITLE_PROMPT_COUNT> rows;};
 struct State {std::mutex lock;uint64_t next=0;Snapshot current,pending;bool building=false,failed=false;} state;
@@ -32,6 +34,9 @@ bool utf16(const char* in,size_t n,std::vector<uint16_t>& out){
     }
     return true;
 }
+}
+extern "C" void cs_title_screen_device(unsigned device){
+    if(device==1||device==2)screenDevice.store(device,std::memory_order_release);
 }
 extern "C" uint64_t cs_title_prompts_begin(uint32_t source){
     if(source>2)return 0;
@@ -83,6 +88,22 @@ extern "C" uint32_t cs_title_prompts_copy(uint32_t action,uint64_t expectedRevis
 }
 
 namespace {
+constexpr uint16_t asciiLower(uint16_t c){return c>=u'A'&&c<=u'Z'?c+32:c;}
+constexpr bool asciiWord(uint16_t c){return (asciiLower(c)>=u'a'&&asciiLower(c)<=u'z')||
+    (c>=u'0'&&c<=u'9')||c==u'_';}
+constexpr bool wordOrPath(uint16_t c){return asciiWord(c)||c==u'/'||c==u'\\';}
+constexpr char16_t screenPhrase[]=u"gamepad screen";
+constexpr size_t screenPhraseUnits=sizeof(screenPhrase)/sizeof(screenPhrase[0])-1;
+bool screenPhraseAt(const uint16_t* source,size_t units,size_t at,bool previousWord){
+    if(previousWord||at>units||units-at<screenPhraseUnits)return false;
+    for(size_t j=0;j<screenPhraseUnits;++j)
+        if(asciiLower(source[at+j])!=screenPhrase[j])return false;
+    const size_t end=at+screenPhraseUnits;
+    return end==units||(!wordOrPath(source[end])&&!(source[end]==u'.'&&end+1<units&&asciiWord(source[end+1])));
+}
+std::u16string screenWording(unsigned device){
+    return device==1?u"iPad screen":device==2?u"iPhone screen":u"";
+}
 int controllerAction(uint16_t c){
     // These exact private-use glyph meanings exist in public pinned
     // battle_marks::kGlyphs; the stock GamePad touch code is deliberately absent.
@@ -125,12 +146,18 @@ extern "C" uint32_t cs_title_replace_controller_glyphs_with_shapes(const uint16_
     // format-aware title callback and cannot be blindly rewritten.
     for(size_t i=0;i<units;i++)if(!source[i]||source[i]==0x000e||source[i]==0x000f)return CS_GLYPH_UNCHANGED;
     std::lock_guard<std::mutex> l(state.lock);
-    if(!state.current.source)return CS_GLYPH_UNCHANGED;
+    const auto wording=screenWording(screenDevice.load(std::memory_order_acquire));
+    if(!state.current.source&&wording.empty())return CS_GLYPH_UNCHANGED;
     std::u16string modified;modified.reserve(units);
     uint64_t changed=0;
+    bool wordingChanged=false;
     for(size_t i=0;i<units;i++){
+        if(!wording.empty()&&screenPhraseAt(source,units,i,i&&wordOrPath(source[i-1]))){
+            if(wording.size()>maxOutputUnits-modified.size())return CS_GLYPH_INVALID;
+            modified+=wording;i+=screenPhraseUnits-1;wordingChanged=true;continue;
+        }
         const uint16_t c=source[i];const int a=controllerAction(c);
-        if(a>=0&&state.current.rows[static_cast<size_t>(a)].bound){
+        if(state.current.source&&a>=0&&state.current.rows[static_cast<size_t>(a)].bound){
             const auto label=safeLabel(state.current.rows[static_cast<size_t>(a)],shapes,state.current.source);
             if(!label.empty() && !(label.size()==1 && label.front()==c)){
                 if(label.size()>maxOutputUnits-modified.size())return CS_GLYPH_INVALID;
@@ -140,7 +167,7 @@ extern "C" uint32_t cs_title_replace_controller_glyphs_with_shapes(const uint16_
         if(modified.size()==maxOutputUnits)return CS_GLYPH_INVALID;
         modified.push_back(static_cast<char16_t>(c));
     }
-    if(!changed)return CS_GLYPH_UNCHANGED;
+    if(!changed&&!wordingChanged)return CS_GLYPH_UNCHANGED;
     *written=modified.size();
     if(!out||capacity<modified.size())return CS_GLYPH_BUFFER_SMALL;
     std::copy(modified.begin(),modified.end(),out);glyphReplacements.fetch_add(changed,std::memory_order_relaxed);
@@ -157,9 +184,10 @@ extern "C" uint32_t cs_title_replace_msbt_controller_glyphs_with_shapes(const ui
     if(!written||!revision||(!source&&units)||units>4096||shapes&~CS_GLYPH_SHAPES_ALL)return CS_GLYPH_INVALID;
     *written=0;*revision=0;
     std::lock_guard<std::mutex> l(state.lock);*revision=state.current.revision;
-    if(!state.current.source)return CS_GLYPH_UNCHANGED;
+    const auto wording=screenWording(screenDevice.load(std::memory_order_acquire));
+    if(!state.current.source&&wording.empty())return CS_GLYPH_UNCHANGED;
     std::u16string modified;modified.reserve(units);
-    bool changed=false;
+    bool changed=false,previousWord=false;
     for(size_t i=0;i<units;){
         const uint16_t c=source[i];
         if(c==0)return CS_GLYPH_INVALID;
@@ -173,9 +201,13 @@ extern "C" uint32_t cs_title_replace_msbt_controller_glyphs_with_shapes(const ui
             for(size_t j=0;j<span;++j)modified.push_back(static_cast<char16_t>(source[i+j]));
             i+=span;continue;
         }
-        ++i;
+        if(!wording.empty()&&screenPhraseAt(source,units,i,previousWord)){
+            if(wording.size()>maxOutputUnits-modified.size())return CS_GLYPH_INVALID;
+            modified+=wording;i+=screenPhraseUnits;changed=true;previousWord=true;continue;
+        }
+        ++i;previousWord=wordOrPath(c);
         const int a=controllerAction(c);
-        if(a>=0&&state.current.rows[static_cast<size_t>(a)].bound){
+        if(state.current.source&&a>=0&&state.current.rows[static_cast<size_t>(a)].bound){
             const auto label=safeLabel(state.current.rows[static_cast<size_t>(a)],shapes,state.current.source);
             if(!label.empty() && !(label.size()==1 && label.front()==c)){
                 if(label.size()>maxOutputUnits-modified.size())return CS_GLYPH_INVALID;

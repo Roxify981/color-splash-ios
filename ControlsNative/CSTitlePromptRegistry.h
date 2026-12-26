@@ -20,6 +20,8 @@ typedef struct {
 } CSTitlePromptInfo;
 /* Main-thread single publisher. Tokens are distinct; failed/new transactions
    cannot overwrite a committed snapshot until a valid commit. */
+// Main-thread boot-time device idiom: 1=iPad, 2=iPhone; unknown leaves stock wording.
+void cs_title_screen_device(unsigned device);
 uint64_t cs_title_prompts_begin(uint32_t source);
 bool cs_title_prompts_put(uint64_t transaction,uint32_t action,
     const char *text,size_t textBytes,const char *titleSafe,size_t titleBytes,

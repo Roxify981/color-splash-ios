@@ -39,7 +39,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   link:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ios-r6-settings-diagnostics' && github.repository == 'Roxify981/color-splash-ios' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ios-r7-device-regression' && github.repository == 'Roxify981/color-splash-ios' }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 120
     steps:
@@ -47,6 +47,20 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Compile the actual Swift keyboard regression harness
+        run: |
+          python3 packaging/tests/r7/test_r7_caps_lock.py packaging/tests/r7/ControlProfile.r6.reference.swift.txt PadControls/Sources/PadControls/ControlProfile.swift
+          python3 packaging/tests/r7/test_r7_caps_lock_swift.py PadControls/Sources/PadControls/ControlProfile.swift
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic Runtime/PaintSplashIOS/test_r7_perf.cpp -o "$RUNNER_TEMP/cs-r7-perf-test"
+          "$RUNNER_TEMP/cs-r7-perf-test"
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic Runtime/PaintSplashIOS/test_r7_warmup.cpp -o "$RUNNER_TEMP/cs-r7-warmup-test"
+          "$RUNNER_TEMP/cs-r7-warmup-test"
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic -IControlsNative ControlsNative/CSTitlePromptRegistry.cpp ControlsNative/Tests/test_screen_wording.cpp -pthread -o "$RUNNER_TEMP/cs-r7-wording-test"
+          "$RUNNER_TEMP/cs-r7-wording-test"
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic Runtime/PaintSplashIOS/test_r7_save_trace.cpp -o "$RUNNER_TEMP/cs-r7-save-trace-test"
+          "$RUNNER_TEMP/cs-r7-save-trace-test"
+          c++ -std=c++17 -Wall -Wextra -Werror -pedantic -pthread -DPAINTSPLASH_IOS_NATIVE_INPUT=1 -IControlsNative -ITiming/TitleMenuBridge -IRuntime/PaintSplashIOS ControlsNative/CSControlsMailbox.cpp ControlsNative/CSTitleControlRows.cpp ControlsNative/CSTitleControlsPage.cpp Runtime/PaintSplashIOS/CSIOSNativeTitlePage.cpp ControlsNative/Tests/test_title_controls_page.cpp -o "$RUNNER_TEMP/cs-r7-controls-page-test"
+          "$RUNNER_TEMP/cs-r7-controls-page-test"
       - name: Check out public MPL runtime source at exact pin
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -235,7 +249,7 @@ jobs:
         env:
           CS_LINK_INPUT_IDENTITY: ${{ secrets.CS_PRIVATE_LINK_INPUT_IDENTITY }}
           CS_LINK_OUTPUT_RECIPIENT: ${{ secrets.CS_PRIVATE_LINK_OUTPUT_RECIPIENT }}
-          CS_PRIVATE_R6_SETTINGS_B64: ${{ secrets.CS_PRIVATE_R6_SETTINGS_B64 }}
+          CS_PRIVATE_R7_SETTINGS_B64: ${{ secrets.CS_PRIVATE_R7_SETTINGS_B64 }}
           CS_IOS_GLSLANG_SRC: ${{ github.workspace }}/deps/glslang
           CS_IOS_SDL_SRC: ${{ github.workspace }}/deps/SDL
           CS_IOS_XZ_SRC: ${{ github.workspace }}/deps/xz
@@ -258,5 +272,5 @@ jobs:
           name: encrypted-native-link-result
           path: ${{ runner.temp }}/encrypted-native-link-result.tar.gz.age
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: 7
           compression-level: 0

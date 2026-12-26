@@ -8,6 +8,10 @@
 #include <SDL3/SDL_main.h>
 #include <atomic>
 #include <chrono>
+#include <mach/mach.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <os/proc.h>
 #include <cstdlib>
 #include <cstdio>
 #include "CSFrozenPatchDir.hpp"
@@ -33,28 +37,59 @@
 #include "CSIOSTitleVideoBridge.h"
 #include "CSIOSNativeTitlePage.h"
 #include "CSNativeMenuInputPriority.hpp"
+#include "CSTitlePromptRegistry.h"
+#include "CSHostPresentGap.hpp"
+#include "CSBoundedWarmup.hpp"
+#include "CSSaveTraceFile.hpp"
 
 extern "C" bool cs_ios_scan_dropped_mods_at_boot(const char*,uint32_t);
 extern "C" void cs_ios_schedule_dropped_mods_scan(void);
 extern "C" bool cs_ios_bind_native_mod_picker_presenter(void*);
 extern "C" bool cs_native_tutorial_init() noexcept;
-// Bounded, user-visible diagnostics for the R6 device test. Only static
+// Independent display-only hint preference; never alters native input bits.
+static std::atomic<bool> gBattleHints{false};
+extern "C" bool cs_ios_battle_hints_enabled() noexcept {return gBattleHints.load(std::memory_order_acquire);}
+extern "C" void cs_ios_set_battle_hints(bool enabled) noexcept {
+    gBattleHints.store(enabled,std::memory_order_release);
+    dispatch_async(dispatch_get_main_queue(),^{
+        [NSUserDefaults.standardUserDefaults setBool:enabled forKey:@"ColorSplash.ShowBattleHints"];
+    });
+}
+
+// A separate small, append-only save metadata trace survives normal relaunch.
+// No save payload, raw container path or user profile identifiers.
+extern "C" void cs_ios_save_trace(const char* event,unsigned state,unsigned action,unsigned value) noexcept {
+    static std::atomic<unsigned> count{0};
+    if(!event||count.fetch_add(1,std::memory_order_relaxed)>=192)return;
+    @autoreleasepool { @try {
+        static dispatch_once_t once;static dispatch_queue_t q;
+        dispatch_once(&once,^{q=dispatch_queue_create("colorsplash.save.trace",DISPATCH_QUEUE_SERIAL);});
+        // Serialize durable operation boundaries. This is never a frame path.
+        dispatch_sync(q,^{ @autoreleasepool { @try {
+            NSURL* dir=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+            if(!dir)return;
+            NSURL* file=[dir URLByAppendingPathComponent:@"ColorSplash-R7-SaveDiagnostics.txt"];
+            (void)csios::appendSaveTrace(file.fileSystemRepresentation,event,state,action,value);
+        } @catch(NSException* e){(void)e;} } });
+    } @catch(NSException* e){(void)e;} }
+}
+// Bounded, user-visible diagnostics for the R7 device test. Only static
 // event names and numeric state/quality values; no addresses or save data.
 extern "C" void cs_ios_settings_trace(const char* event,unsigned state,unsigned mask,unsigned value) noexcept {
     static std::atomic<unsigned> count{0};
-    if(!event || count.fetch_add(1,std::memory_order_relaxed)>=96) return;
+    if(!event || count.fetch_add(1,std::memory_order_relaxed)>=160) return;
     @autoreleasepool {
       @try {
         NSString* name=[NSString stringWithUTF8String:event];
         if(!name)return;
         static dispatch_queue_t queue; static dispatch_once_t once;
-        dispatch_once(&once,^{queue=dispatch_queue_create("colorsplash.r6.diagnostics",DISPATCH_QUEUE_SERIAL);});
+        dispatch_once(&once,^{queue=dispatch_queue_create("colorsplash.r7.diagnostics",DISPATCH_QUEUE_SERIAL);});
         dispatch_async(queue,^{ @autoreleasepool { @try {
           NSFileManager* fm=NSFileManager.defaultManager;
           NSURL* dir=[fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
           if(!dir)return;
-          NSURL* file=[dir URLByAppendingPathComponent:@"ColorSplash-R6-Diagnostics.txt"];
-          NSData* row=[[NSString stringWithFormat:@"R6 %@ state=%u action=0x%02x value=%u\n",name,state,mask&0xffu,value] dataUsingEncoding:NSUTF8StringEncoding];
+          NSURL* file=[dir URLByAppendingPathComponent:@"ColorSplash-R7-Diagnostics.txt"];
+          NSData* row=[[NSString stringWithFormat:@"R7 %@ state=%u action=0x%02x value=%u\n",name,state,mask&0xffu,value] dataUsingEncoding:NSUTF8StringEncoding];
           if(!row)return;
           static BOOL started=NO; NSError* error=nil;
           if(!started){started=[row writeToURL:file options:NSDataWritingAtomic error:&error];return;}
@@ -63,6 +98,44 @@ extern "C" void cs_ios_settings_trace(const char* event,unsigned state,unsigned 
         } @catch(NSException* e){(void)e;} } });
       } @catch(NSException* e){(void)e;}
     }
+}
+// Passive primary host present submission timing, not display scanout.
+static csios::HostPresentGap gHostPresentGap;
+extern "C" void cs_ios_perf_set_active(bool active) noexcept {gHostPresentGap.setActive(active);}
+// Infrequent process-only RAM and CPU samples, separate from frame timing.
+// No per-frame Mach calls, disk writes, or thread enumeration.
+static void cs_sample_process_async() noexcept {
+    static dispatch_queue_t q;static dispatch_once_t once;
+    dispatch_once(&once,^{q=dispatch_queue_create("colorsplash.perf.sample",DISPATCH_QUEUE_SERIAL);});
+    dispatch_async(q,^{
+        task_vm_info_data_t vm{};mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
+        if(task_info(mach_task_self(),TASK_VM_INFO,reinterpret_cast<task_info_t>(&vm),&count)==KERN_SUCCESS){
+            cs_ios_settings_trace("perf-app-memory-mib",static_cast<unsigned>(vm.phys_footprint>>20),0,static_cast<unsigned>(vm.resident_size>>20));
+        }
+        const size_t headroom=os_proc_available_memory();
+        cs_ios_settings_trace("perf-app-headroom-mib",0,0,static_cast<unsigned>(headroom>>20));
+        struct rusage usage{};
+        if(getrusage(RUSAGE_SELF,&usage)!=0)return;
+        auto cpuMS=[](const timeval& t){return uint64_t(t.tv_sec)*1000u+uint64_t(t.tv_usec)/1000u;};
+        const uint64_t cpu=cpuMS(usage.ru_utime)+cpuMS(usage.ru_stime);
+        using namespace std::chrono;
+        const uint64_t wall=static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+        static uint64_t lastCPU=0,lastWall=0;
+        if(lastWall&&wall>=lastWall&&wall-lastWall>=1000&&wall-lastWall<=30000&&cpu>=lastCPU)
+            cs_ios_settings_trace("perf-app-cpu-ms",static_cast<unsigned>(cpu-lastCPU),0,static_cast<unsigned>(wall-lastWall));
+        lastCPU=cpu;lastWall=wall;
+    });
+}
+extern "C" void cs_ios_perf_on_present() noexcept {
+    csios::HostPresentSummary sample{};
+    if(!gHostPresentGap.sample([]() noexcept {
+        using namespace std::chrono;
+        return static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+    },sample))return;
+    cs_ios_settings_trace("perf-host-gap-ms",sample.p99ms,std::min(sample.over100,255u),sample.maxms);
+    cs_ios_settings_trace("perf-host-stalls",sample.samples,std::min(sample.over50,255u),sample.over250);
+    if(sample.dropped)cs_ios_settings_trace("perf-host-overlap-skipped",sample.dropped,0,0);
+    cs_sample_process_async();
 }
 // Both the stock Color Splash menu (where Settings is entered) and its
 // native Settings dialog own the real touchscreen. This is presentation/input
@@ -148,11 +221,15 @@ std::string gameLanguage(const std::string& releaseName) {
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if(_didAppear) return; _didAppear=YES;
+    const UIUserInterfaceIdiom idiom=UIDevice.currentDevice.userInterfaceIdiom;
+    cs_title_screen_device(idiom==UIUserInterfaceIdiomPad?1u:idiom==UIUserInterfaceIdiomPhone?2u:0u);
+    gBattleHints.store([NSUserDefaults.standardUserDefaults boolForKey:@"ColorSplash.ShowBattleHints"],std::memory_order_release);
     if(gBootClaimed.exchange(true)) { [self presentBootFailure:@"The game runtime is already initialized in this process."]; return; }
-    cs_ios_settings_trace("launch",0,0,6);
+    cs_ios_settings_trace("launch",0,0,7);
+    cs_ios_save_trace("launch",0,0,7);
     // Render one brief non-interactive revision marker; not a launcher or menu.
     UILabel* revision=[[UILabel alloc]initWithFrame:CGRectZero];
-    revision.text=@"Color Splash R6";
+    revision.text=@"Color Splash R7";
     revision.textColor=UIColor.whiteColor;
     revision.backgroundColor=[UIColor colorWithWhite:0.05 alpha:0.8];
     revision.textAlignment=NSTextAlignmentCenter;
@@ -243,9 +320,14 @@ std::string gameLanguage(const std::string& releaseName) {
         setenv("PAINTSPLASH_CS_TASK_PERF","1",1);setenv("PAINTSPLASH_SKIP_FADE","0",1);
         real60::set(false);one_picture::want(true);
         boot_runtime(); // patched: exact prelinked RPX/patch identity, no JIT
-        // No host state picker, auto snapshot, or restore-on-restart. A cold
-        // launch starts the game's genuine title path and reads native saves.
-        ss::set_start_hold(false);ss::set_auto_interval(0);
+        // No host state picker or restore-on-restart. If there is a local
+        // shader recipe cache, the existing startup hold permits bounded
+        // renderer warm-up before gameplay; a real deadline always releases it.
+        struct stat shaderCache{};
+        const std::string shaderCachePath=config::cache_dir+"/shaders.bin";
+        const bool warmCached=!getenv("PAINTSPLASH_SHADER_CACHE")&&
+            lstat(shaderCachePath.c_str(),&shaderCache)==0&&S_ISREG(shaderCache.st_mode)&&shaderCache.st_size>=12;
+        ss::set_start_hold(warmCached);ss::set_auto_interval(0);
         if(!cs_native_tutorial_init()) LOG("[ios] bounded native tutorial prompt arena unavailable");
         gfx::init();     // same worker ordering as verified upstream desktop host
         dispatch_sync(dispatch_get_main_queue(),^{
@@ -258,6 +340,18 @@ std::string gameLanguage(const std::string& releaseName) {
             [owner setAppInactive:gInactive.load()];
         }); // UIKit never waits on this worker; no circular sync dependency
         start_game_thread(); // real guest scheduler owns all gameplay updates
+        if(warmCached){
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
+                using namespace std::chrono;
+                const auto start=steady_clock::now();
+                while(csios::warmupContinue(!gInactive.load(),true,ss::start_hold_state(),
+                        gfx::ios_cache_warm_idle(),static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now()-start).count())))
+                    std::this_thread::sleep_for(milliseconds(25));
+                ss::set_start_hold(false);
+                cs_ios_settings_trace("shader-warmup-release",gfx::ios_cache_warm_idle()?1:0,0,
+                    static_cast<unsigned>(duration_cast<milliseconds>(steady_clock::now()-start).count()));
+            });
+        }
         } // autoreleasepool for native boot worker
     }));
 }

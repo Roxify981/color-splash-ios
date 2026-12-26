@@ -1,0 +1,76 @@
+--- a/runtime/src/battle_marks.cpp
++++ b/runtime/src/battle_marks.cpp
+@@ -17,6 +17,10 @@
+ #include "CSNativeSettingsGuest.hpp"
+ #endif
+ 
++#ifdef PAINTSPLASH_TARGET_IOS
++extern "C" bool cs_ios_battle_hints_enabled() noexcept;
++#endif
++
+ namespace battle_marks {
+ const char* const kPatch = R"ASM([ColorSplashUSv0]
+ moduleMatches = 0x7467d6cf
+@@ -119,6 +123,25 @@
+     return nullptr;
+ }
+ 
++#ifdef PAINTSPLASH_TARGET_IOS
++// Only the battle hint path shortens these observed controller labels.
++// Do not change the input binding, controller name, or dialogue glyph registry.
++std::string compactBattleMark(const std::string& mark) {
++    static const std::pair<const char*,const char*> names[]={
++        {"[Directional Buttons (Up)]", "\u2191"},{"[Directional Buttons (Down)]","\u2193"},
++        {"[Directional Buttons (Left)]","\u2190"},{"[Directional Buttons (Right)]","\u2192"},
++        {"[A Button]","[A]"},{"[B Button]","[B]"},{"[X Button]","[X]"},{"[Y Button]","[Y]"},
++        {"[L Button]","[L]"},{"[R Button]","[R]"},{"[ZL Button]","[ZL]"},{"[ZR Button]","[ZR]"},
++        {"[LB Button]","[LB]"},{"[RB Button]","[RB]"},{"[LT Button]","[LT]"},{"[RT Button]","[RT]"},
++        {"[L1 Button]","[L1]"},{"[R1 Button]","[R1]"},{"[L2 Button]","[L2]"},{"[R2 Button]","[R2]"}
++    };
++    for(const auto& n:names)if(mark==n.first)return n.second;
++    return mark;
++}
++constexpr bool suppressBattleHint(bool explicitLabel,bool battle,bool hints) noexcept {
++    return explicitLabel&&battle&&!hints;
++}
++#endif
+ std::u16string drawn(const std::string& mark, Font font) {
+     for (const Glyph& g : kGlyphs) {
+         if (mark != g.name) continue;
+@@ -154,6 +177,11 @@
+ 
+ void update(Cpu* c, bool buttons_used) {
+     static unsigned loads = 0;
++#ifdef PAINTSPLASH_TARGET_IOS
++    static bool previousHints=cs_ios_battle_hints_enabled();
++    const bool hints=cs_ios_battle_hints_enabled();
++    if(hints!=previousHints){previousHints=hints;g_stale=true;}
++#endif
+     Marks marks;
+     if (buttons_used && (game_state::now() & game_state::kOffTv)) {
+         std::lock_guard<std::mutex> lk(g_mutex);
+@@ -178,7 +206,14 @@
+     const Label* label = label_of(c->r[27], ld32(c->r[1] + kCallerSaved));
+     if (label && !strncmp(label->name, "btlSlot", 7)) g_spin = c->r[25];
+     c->r[5] = 0;
+-    std::u16string s = label ? drawn(g_marks[label->button], label->font) : u"";
++#ifdef PAINTSPLASH_TARGET_IOS
++    const bool inBattle=(game_state::now()&game_state::kBattle)!=0;
++    if(suppressBattleHint(label!=nullptr,inBattle,cs_ios_battle_hints_enabled()))return;
++    const auto markFor=[&](Button button){return inBattle?compactBattleMark(g_marks[button]):g_marks[button];};
++#else
++    const auto markFor=[&](Button button){return g_marks[button];};
++#endif
++    std::u16string s = label ? drawn(markFor(label->button), label->font) : u"";
+     if (s.empty()) {
+ #if defined(PAINTSPLASH_IOS_NATIVE_INPUT)
+         // This is the existing verified kSetText UTF-16 callback, not a new
+@@ -208,7 +243,7 @@
+         return;
+     }
+     if (label->also != kButtons)
+-        if (const std::u16string other = drawn(g_marks[label->also], label->font); !other.empty()) s += u'/' + other;
++        if (const std::u16string other = drawn(markFor(label->also), label->font); !other.empty()) s += u'/' + other;
+     s += u' ';
+     for (uint32_t p = game_text; s.size() < kLongest && ld16(p); p += 2) s += (char16_t)ld16(p);
+     for (size_t i = 0; i <= s.size(); i++) st16(text + 2 * i, s.c_str()[i]);

@@ -44,11 +44,17 @@ for rel in Patches/0001-ios-input-prompt-source.patch Patches/0002-ios-optional-
   Runtime/PaintSplashIOS/0001-ios-platform-aot-bootstrap.patch \
   Runtime/Mods/0001-ios-content-only-mount.patch \
   Runtime/PaintSplashIOS/0002-ios-native-save-durability.patch \
-  Runtime/PaintSplashIOS/0003-ios-immutable-content-path-cache.patch \
   Runtime/PaintSplashIOS/0004-ios-save-quota-checkpoint.patch \
   Runtime/PaintSplashIOS/0004-ios-hardware-battle-controls.patch \
   Patches/0004-ios-controller-round-font-fallback.patch \
-  Runtime/PaintSplashIOS/0005-ios-cold-cache-budget.patch; do
+  Runtime/PaintSplashIOS/0005-ios-cold-cache-budget.patch \
+  Runtime/PaintSplashIOS/0006-ios-host-present-timing.patch \
+  Runtime/PaintSplashIOS/0007-ios-title-gamepad-recovery.patch \
+  Runtime/PaintSplashIOS/0008-ios-vma-memory-telemetry.patch \
+  Runtime/PaintSplashIOS/0009-ios-battle-keyboard-focus.patch \
+  Runtime/PaintSplashIOS/0010-ios-bounded-cache-warmup.patch \
+  Runtime/PaintSplashIOS/0011-ios-compile-stall-telemetry.patch \
+  Runtime/PaintSplashIOS/0013-ios-native-save-diagnostics.patch; do
   test -f "$support/$rel"; git -C "$upstream" apply --check "$support/$rel"; git -C "$upstream" apply "$support/$rel"
 done
 git -C "$upstream" diff --check

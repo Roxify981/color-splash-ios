@@ -6,6 +6,7 @@
 #include "CSPaintSplashDisplay.hpp"
 #include "CSIOSSurfaceLifecycle.hpp"
 #include "CSPaintSplashTitleRenderer.hpp"
+#include "CSVideoRequestGate.hpp"
 #include "game_state.h"
 #include "vk/vk_window.h"
 #if defined(CS_IOS_RENDER_TELEMETRY)
@@ -16,6 +17,7 @@
 #include <limits>
 #include <memory>
 extern "C" void cs_ios_settings_trace(const char*,unsigned,unsigned,unsigned) noexcept;
+extern "C" void cs_ios_perf_set_active(bool) noexcept;
 
 namespace {
 constexpr uint32_t kLogicalWidth=854,kLogicalHeight=480;
@@ -48,6 +50,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     BOOL _bridgeLayoutInFlight,_layoutDirty,_geometryDirty,_confirmedMode,_lastRequestedMode;
     uint64_t _geometryGeneration;
     unsigned _requestedFPS;
+    csios::VideoRequestGate _videoGate;
 }
 + (Class)layerClass{return [CAMetalLayer class];}
 - (instancetype)initWithFrame:(CGRect)frame{
@@ -131,6 +134,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     [self reconcileSurfaceActivity];
     [self flushLayout];
     if(screen&&_rendererStarted&&screenChange.replaceTimeline){
+        _videoGate.reset();
         // A same-rate new UIScreen still owns a different CADisplayLink
         // timeline. Only actual Hz changes alter the renderer multiplier.
         if(_surfaceActive)[_displayClock applyPresentationFPS:_requestedFPS screen:screen];
@@ -167,6 +171,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     NSAssert(NSThread.isMainThread,@"Renderer notification belongs on main.");
     if(!_prepared||_rendererStarted)return;
     _rendererStarted=YES;_geometryDirty=YES;_layoutDirty=YES;
+    _videoGate.reset();cs_ios_perf_set_active(_surfaceActive);
     [_displayClock applyPresentationFPS:_requestedFPS screen:self.window.screen];
     if(_surfaceActive)[_displayClock start];
     __weak CSIOSGamePadView *weakSelf=self;
@@ -260,6 +265,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     const BOOL active=_surfaceActivity.active();
     if(_surfaceActive==active)return;
     _surfaceActive=active;
+    _videoGate.reset();cs_ios_perf_set_active(active&&_rendererStarted);
     if(_prepared)cs_ios_native_covered(!active||!_drawableW||!_drawableH);
     if(!active){
         [self cancelStylus];[_displayClock stop];_confirmedMode=NO;_contentAspect=0;
@@ -278,6 +284,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     NSAssert(NSThread.isMainThread,@"Surface detach begins on main.");
     [self setSurfaceActive:NO];[_modeTimer invalidate];_modeTimer=nil;
     _rendererStarted=NO;_confirmedMode=NO;_prepared=NO;
+    _videoGate.reset();cs_ios_perf_set_active(false);
     [self syncReady];
     dispatch_async(_bridge,^{
         cs_ios_native_detach_on_bridge();
@@ -343,10 +350,12 @@ CSThermal thermal(NSProcessInfoThermalState t){
     auto requested=config; // copy away from caller's title-menu action lifetime
     dispatch_async(dispatch_get_main_queue(),^{
         if(!self->_rendererStarted||!csios::validFPS(requested.stored.fps)||!csios::validScale(requested.stored.gamePadPercent))return;
-        cs_ios_settings_trace("video-request",requested.stored.fps,0,requested.stored.gamePadPercent);
-        self->_requestedFPS=requested.stored.fps;
         auto actual=requested;
         actual.presentation=csios::plan(actual.stored.fps,self->_screenHz);
+        if(!self->_videoGate.accept(actual.stored.fps,actual.stored.gamePadPercent,
+                                    self->_screenHz,actual.presentation.builtinMultiplier))return;
+        cs_ios_settings_trace("video-request",actual.stored.fps,0,actual.stored.gamePadPercent);
+        self->_requestedFPS=actual.stored.fps;
         [self->_displayClock applyPresentationFPS:actual.stored.fps screen:self.window.screen];
         dispatch_async(self->_bridge,^{
             csios::PaintSplashTitleRenderer target(self->_scale,*self->_display);
@@ -390,6 +399,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     cs_ios_settings_trace("memory-warning",0,0,0);
     dispatch_async(dispatch_get_main_queue(),^{
         if(!self->_rendererStarted)return;
+        gfx::trim_memory(); // existing any-thread idle-pipeline eviction request
         dispatch_async(self->_bridge,^{
             auto urgent=self->_lastObservation;urgent.memoryWarning=true;
             csios::PaintSplashTitleRenderer target(self->_scale,*self->_display);
@@ -406,6 +416,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     dispatch_async(dispatch_get_main_queue(),^{
         if(!self->_rendererStarted)return;
         const auto t=thermal(NSProcessInfo.processInfo.thermalState);
+        cs_ios_settings_trace("thermal-state",static_cast<unsigned>(t),0,0);
         dispatch_async(self->_bridge,^{
             auto urgent=self->_lastObservation;urgent.thermal=t;
             csios::PaintSplashTitleRenderer target(self->_scale,*self->_display);
