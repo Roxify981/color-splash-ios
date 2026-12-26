@@ -38,6 +38,32 @@ extern "C" bool cs_ios_scan_dropped_mods_at_boot(const char*,uint32_t);
 extern "C" void cs_ios_schedule_dropped_mods_scan(void);
 extern "C" bool cs_ios_bind_native_mod_picker_presenter(void*);
 extern "C" bool cs_native_tutorial_init() noexcept;
+// Bounded, user-visible diagnostics for the R6 device test. Only static
+// event names and numeric state/quality values; no addresses or save data.
+extern "C" void cs_ios_settings_trace(const char* event,unsigned state,unsigned mask,unsigned value) noexcept {
+    static std::atomic<unsigned> count{0};
+    if(!event || count.fetch_add(1,std::memory_order_relaxed)>=96) return;
+    @autoreleasepool {
+      @try {
+        NSString* name=[NSString stringWithUTF8String:event];
+        if(!name)return;
+        static dispatch_queue_t queue; static dispatch_once_t once;
+        dispatch_once(&once,^{queue=dispatch_queue_create("colorsplash.r6.diagnostics",DISPATCH_QUEUE_SERIAL);});
+        dispatch_async(queue,^{ @autoreleasepool { @try {
+          NSFileManager* fm=NSFileManager.defaultManager;
+          NSURL* dir=[fm URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+          if(!dir)return;
+          NSURL* file=[dir URLByAppendingPathComponent:@"ColorSplash-R6-Diagnostics.txt"];
+          NSData* row=[[NSString stringWithFormat:@"R6 %@ state=%u action=0x%02x value=%u\n",name,state,mask&0xffu,value] dataUsingEncoding:NSUTF8StringEncoding];
+          if(!row)return;
+          static BOOL started=NO; NSError* error=nil;
+          if(!started){started=[row writeToURL:file options:NSDataWritingAtomic error:&error];return;}
+          NSFileHandle* handle=[NSFileHandle fileHandleForWritingAtPath:file.path];
+          if(handle){[handle seekToEndOfFile];[handle writeData:row];[handle closeFile];}
+        } @catch(NSException* e){(void)e;} } });
+      } @catch(NSException* e){(void)e;}
+    }
+}
 // Both the stock Color Splash menu (where Settings is entered) and its
 // native Settings dialog own the real touchscreen. This is presentation/input
 // routing only: never create a page or alter guest state based on this flag.
@@ -123,6 +149,24 @@ std::string gameLanguage(const std::string& releaseName) {
     [super viewDidAppear:animated];
     if(_didAppear) return; _didAppear=YES;
     if(gBootClaimed.exchange(true)) { [self presentBootFailure:@"The game runtime is already initialized in this process."]; return; }
+    cs_ios_settings_trace("launch",0,0,6);
+    // Render one brief non-interactive revision marker; not a launcher or menu.
+    UILabel* revision=[[UILabel alloc]initWithFrame:CGRectZero];
+    revision.text=@"Color Splash R6";
+    revision.textColor=UIColor.whiteColor;
+    revision.backgroundColor=[UIColor colorWithWhite:0.05 alpha:0.8];
+    revision.textAlignment=NSTextAlignmentCenter;
+    revision.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    revision.userInteractionEnabled=NO;
+    revision.translatesAutoresizingMaskIntoConstraints=NO;
+    [self.view addSubview:revision];
+    [NSLayoutConstraint activateConstraints:@[
+       [revision.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:6],
+       [revision.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+       [revision.widthAnchor constraintEqualToConstant:150],
+       [revision.heightAnchor constraintEqualToConstant:26]
+    ]];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC),dispatch_get_main_queue(),^{[revision removeFromSuperview];});
     if(!gOriginalCadenceConfigured) { [self presentBootFailure:@"The original game timing could not be configured."]; return; }
     NSURL* bundle=[NSBundle mainBundle].resourceURL;
     NSURL* game=[bundle URLByAppendingPathComponent:@"Game" isDirectory:YES];
