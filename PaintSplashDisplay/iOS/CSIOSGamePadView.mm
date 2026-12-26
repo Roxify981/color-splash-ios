@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+extern "C" void cs_ios_settings_trace(const char*,unsigned,unsigned,unsigned) noexcept;
 
 namespace {
 constexpr uint32_t kLogicalWidth=854,kLogicalHeight=480;
@@ -342,6 +343,7 @@ CSThermal thermal(NSProcessInfoThermalState t){
     auto requested=config; // copy away from caller's title-menu action lifetime
     dispatch_async(dispatch_get_main_queue(),^{
         if(!self->_rendererStarted||!csios::validFPS(requested.stored.fps)||!csios::validScale(requested.stored.gamePadPercent))return;
+        cs_ios_settings_trace("video-request",requested.stored.fps,0,requested.stored.gamePadPercent);
         self->_requestedFPS=requested.stored.fps;
         auto actual=requested;
         actual.presentation=csios::plan(actual.stored.fps,self->_screenHz);
@@ -374,16 +376,18 @@ CSThermal thermal(NSProcessInfoThermalState t){
         dispatch_async(self->_bridge,^{
             self->_lastObservation=measured;
             csios::PaintSplashTitleRenderer target(self->_scale,*self->_display);
+            const unsigned applied=target.updateScale(measured,seconds);
 #if defined(CS_IOS_RENDER_TELEMETRY)
-            cs_ios_render_budget_set_policy_scale(target.updateScale(measured,seconds));
-#else
-            target.updateScale(measured,seconds);
+            cs_ios_render_budget_set_policy_scale(applied);
 #endif
+            static unsigned lastApplied=0;
+            if(applied!=lastApplied){lastApplied=applied;cs_ios_settings_trace("video-applied",0,measured.statsValid?1:0,applied);}
         });
     });
 }
 - (void)memoryWarning:(NSNotification*)notification{
     (void)notification;
+    cs_ios_settings_trace("memory-warning",0,0,0);
     dispatch_async(dispatch_get_main_queue(),^{
         if(!self->_rendererStarted)return;
         dispatch_async(self->_bridge,^{
