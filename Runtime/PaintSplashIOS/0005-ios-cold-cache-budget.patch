@@ -1,0 +1,160 @@
+--- /dev/null
++++ b/runtime/src/vk/vk_ios_cache_budget.h
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: MPL-2.0
++#pragma once
++#include <cstdint>
++#include <cstddef>
++namespace gfx::ios_cache {
++constexpr uint64_t MiB=1024ull*1024ull;
++constexpr uint64_t pendingCap=32*MiB;
++constexpr size_t pendingCount=8192;
++constexpr uint64_t reserve=512*MiB;
++constexpr bool accept(uint64_t current,uint64_t bytes,size_t count) {
++    return count<pendingCount && current<=pendingCap && bytes<=pendingCap-current;
++}
++constexpr bool headroom(uint64_t available,uint64_t scratch) {
++    return available>=reserve && scratch<=available-reserve;
++}
++// Conservative snapshot estimate: pending copy, old packed cache reload,
++// compression/encode allocations and metadata. Not a driver heap guarantee.
++constexpr uint64_t spirvScratch(uint64_t packed,uint64_t pending) {
++    return packed<=128*MiB && pending<=pendingCap ?
++        3*(packed+pending)+32*MiB : UINT64_MAX;
++}
++}
+--- a/runtime/src/vk/vk_spirv_cache.cpp
++++ b/runtime/src/vk/vk_spirv_cache.cpp
+@@ -1,5 +1,8 @@
+ // SPDX-License-Identifier: MPL-2.0
+ #include "vk_spirv_cache.h"
++#ifdef PAINTSPLASH_TARGET_IOS
++#include "vk_ios_cache_budget.h"
++#endif
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -35,6 +38,7 @@
+         if (!sourceLength || sourceLength > kMaxSourceBytes) return {};
+     }
+     std::vector<uint8_t> file;
++    file.reserve(total);
+     file.resize(kHeaderBytes);
+     put_le(file, packed.size(), 8);
+     for (size_t i = 0; i < packed.size(); ++i) {
+@@ -124,6 +128,9 @@
+ std::unordered_map<uint64_t, spirv_cache::Rec> g_index;
+ std::vector<spirv_cache::Loc> g_mods;
+ std::unordered_map<uint64_t, Pending> g_pending;
++#ifdef PAINTSPLASH_TARGET_IOS
++uint64_t g_pending_bytes = 0; // protected by g_m
++#endif
+ int g_fd = -1;
+ std::string g_path;
+ uint64_t g_fp = 0;
+@@ -181,6 +188,12 @@
+     std::vector<std::pair<uint64_t, Pending>> fresh;
+     {
+         std::lock_guard lk(g_m);
++#ifdef PAINTSPLASH_TARGET_IOS
++        uint64_t packed=0;
++        for (const auto& loc : g_mods) packed += loc.packed;
++        if (!ios_cache::headroom(platform::available_memory(),
++                                 ios_cache::spirvScratch(packed,g_pending_bytes))) return;
++#endif
+         fresh.reserve(g_pending.size());
+         for (auto& [k, v] : g_pending) fresh.push_back({k, v});
+     }
+@@ -255,7 +268,16 @@
+     low.end();
+     if (!install_index(std::move(mods), std::move(records))) return;
+     std::lock_guard lk(g_m);
+-    for (uint64_t key : savedKeys) g_pending.erase(key);
++    for (uint64_t key : savedKeys) {
++#ifdef PAINTSPLASH_TARGET_IOS
++        auto it=g_pending.find(key);
++        if (it==g_pending.end()) continue;
++        g_pending_bytes-=it->second.words.size()*sizeof(uint32_t);
++        g_pending.erase(it);
++#else
++        g_pending.erase(key);
++#endif
++    }
+ }
+ BackgroundCheckpoint& spirv_saver() {
+     static BackgroundCheckpoint saver(save_work);
+@@ -307,7 +329,14 @@
+     if (!spirv_cache::spirv_valid(spirv)) return;
+     std::lock_guard lk(g_m);
+     if (g_index.count(hash) || g_pending.count(hash)) return;
++#ifdef PAINTSPLASH_TARGET_IOS
++    const uint64_t bytes=spirv.size()*sizeof(uint32_t);
++    if (!ios_cache::accept(g_pending_bytes,bytes,g_pending.size())) return;
++#endif
+     g_pending[hash] = {vertex, spirv, g_seq++};
++#ifdef PAINTSPLASH_TARGET_IOS
++    g_pending_bytes+=bytes;
++#endif
+ }
+ 
+ void spirv_cache_request_save() {
+--- a/runtime/src/vk/vk_device.cpp
++++ b/runtime/src/vk/vk_device.cpp
+@@ -46,6 +46,9 @@
+ #include "vk_background_checkpoint.h"
+ #include "vk_compile_journal.h"
+ #include "vk_spirv_cache.h"
++#ifdef PAINTSPLASH_TARGET_IOS
++#include "vk_ios_cache_budget.h"
++#endif
+ #include "vk_vsync.h"
+ 
+ namespace gfx {
+@@ -967,6 +970,9 @@
+ }
+ 
+ static size_t g_pipeline_cache_saved = 0;
++#ifdef PAINTSPLASH_TARGET_IOS
++static std::atomic<bool> g_pipeline_cache_deferred{false};
++#endif
+ 
+ static void load_pipeline_cache() {
+     std::vector<uint8_t> data;
+@@ -998,11 +1004,24 @@
+ static void save_pipeline_cache_work() {
+     if (!R.pipelineCache) return;
+     if (const char* e = getenv("PAINTSPLASH_SHADER_CACHE"); e && !strcmp(e, "0")) return;
++#ifdef PAINTSPLASH_TARGET_IOS
++    if (!ios_cache::headroom(platform::available_memory(),2*kPcMaxBytes)) {
++        g_pipeline_cache_deferred.store(true,std::memory_order_release);
++        return;
++    }
++    g_pipeline_cache_deferred.store(false,std::memory_order_release);
++#endif
+     std::vector<uint8_t> data;
+     {
+         std::unique_lock lk(g_pipeline_mutex);
+         size_t n = 0;
+         if (vkGetPipelineCacheData(R.device, R.pipelineCache, &n, nullptr) != VK_SUCCESS || n < 16 + VK_UUID_SIZE || n > kPcMaxBytes || n == g_pipeline_cache_saved) return;
++#ifdef PAINTSPLASH_TARGET_IOS
++        if (!ios_cache::headroom(platform::available_memory(),2*n)) {
++            g_pipeline_cache_deferred.store(true,std::memory_order_release);
++            return;
++        }
++#endif
+         data.resize(n);
+         if (vkGetPipelineCacheData(R.device, R.pipelineCache, &n, data.data()) != VK_SUCCESS) return;
+         data.resize(n);
+@@ -3821,7 +3840,11 @@
+     if (R.frame % 1800 == 0 || (R.frame % 300 == 0 && compile_ms() > savedMs + 2000)) {
+         savedMs = compile_ms();
+         if (spirv_cache_pending()) spirv_cache_request_save();
+-        if (pipelines_created() != savedPipelines) pipeline_saver().request();
++        if (pipelines_created() != savedPipelines
++#ifdef PAINTSPLASH_TARGET_IOS
++            || g_pipeline_cache_deferred.load(std::memory_order_acquire)
++#endif
++        ) pipeline_saver().request();
+         savedPipelines = pipelines_created();
+     }
+     R.picture++;

@@ -47,7 +47,8 @@ for rel in Patches/0001-ios-input-prompt-source.patch Patches/0002-ios-optional-
   Runtime/PaintSplashIOS/0003-ios-immutable-content-path-cache.patch \
   Runtime/PaintSplashIOS/0004-ios-save-quota-checkpoint.patch \
   Runtime/PaintSplashIOS/0004-ios-hardware-battle-controls.patch \
-  Patches/0004-ios-controller-round-font-fallback.patch; do
+  Patches/0004-ios-controller-round-font-fallback.patch \
+  Runtime/PaintSplashIOS/0005-ios-cold-cache-budget.patch; do
   test -f "$support/$rel"; git -C "$upstream" apply --check "$support/$rel"; git -C "$upstream" apply "$support/$rel"
 done
 git -C "$upstream" diff --check

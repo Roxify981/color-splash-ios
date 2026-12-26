@@ -39,7 +39,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   link:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'Roxify981/color-splash-ios' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ios-r5-settings-cold-cache' && github.repository == 'Roxify981/color-splash-ios' }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 120
     steps:
@@ -235,6 +235,7 @@ jobs:
         env:
           CS_LINK_INPUT_IDENTITY: ${{ secrets.CS_PRIVATE_LINK_INPUT_IDENTITY }}
           CS_LINK_OUTPUT_RECIPIENT: ${{ secrets.CS_PRIVATE_LINK_OUTPUT_RECIPIENT }}
+          CS_PRIVATE_R5_SETTINGS_B64: ${{ secrets.CS_PRIVATE_R5_SETTINGS_B64 }}
           CS_IOS_GLSLANG_SRC: ${{ github.workspace }}/deps/glslang
           CS_IOS_SDL_SRC: ${{ github.workspace }}/deps/SDL
           CS_IOS_XZ_SRC: ${{ github.workspace }}/deps/xz
